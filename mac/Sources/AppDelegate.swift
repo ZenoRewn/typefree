@@ -1045,6 +1045,20 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if ProcessInfo.processInfo.arguments.contains("--configure-azure-from-environment") {
+            do {
+                try AzureEnvironmentSetup.apply(ProcessInfo.processInfo.environment, to: VoicePolishConfig.shared)
+                // A trial launch should not silently register a new login item.
+                VoicePolishConfig.shared.save(bool: true, forKey: LaunchAtLogin.defaultAppliedKey)
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = "Azure 配置未导入"
+                alert.informativeText = error.localizedDescription
+                alert.runModal()
+                NSApp.terminate(nil)
+                return
+            }
+        }
         removeLegacyPlaintextDebugLogIfNeeded()
         resetOverlayStyleToMonoOnce()
         debugLog("App launched")

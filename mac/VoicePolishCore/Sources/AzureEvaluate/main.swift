@@ -37,6 +37,10 @@ enum AzureEvaluate {
 
     private static func run() async throws {
         let args = Array(CommandLine.arguments.dropFirst())
+        if args.first == "--text-smoke", args.count == 2 {
+            try await textSmoke(output: URL(fileURLWithPath: args[1]))
+            return
+        }
         guard args.count >= 3 else {
             print("Author: Zeno Ren\nUsage: AzureEvaluate MANIFEST AUDIO_DIRECTORY NEW_OUTPUT_DIRECTORY [--run] [--providers=current,azure_openai,azure_mai,azure_speech]\nDefault is a dry run: no Keychain access, network requests, or output files.")
             return
@@ -60,9 +64,13 @@ enum AzureEvaluate {
 
         // Snapshot settings into a temporary config with memory-only secrets. Never
         // change the user's selected provider or persist credentials in the report.
-        let original = VoicePolishConfig.shared
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("typefree-eval-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: scratch) }
+        let original: VoicePolishConfig
+        if args.contains("--environment") {
+            original = VoicePolishConfig(configDir: scratch.appendingPathComponent("environment"), secrets: InMemorySecretStore())
+            try AzureEnvironmentSetup.apply(ProcessInfo.processInfo.environment, to: original)
+        } else { original = .shared }
         let config = VoicePolishConfig(configDir: scratch, secrets: InMemorySecretStore())
         var settings = original.loadConfig()
         settings["polish_provider"] = "azure_openai"
@@ -162,6 +170,48 @@ enum AzureEvaluate {
         try file.read(into: buffer)
         guard let channel = buffer.floatChannelData?[0] else { throw failure("Cannot decode \(url.lastPathComponent)") }
         return Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+    }
+
+    /// Opt-in live checks of the same polish, translation and SSE answer methods
+    /// the app uses. Environment keys stay in memory; only synthetic text is sent.
+    private static func textSmoke(output: URL) async throws {
+        guard !FileManager.default.fileExists(atPath: output.path) else { throw failure("Output already exists") }
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("typefree-smoke-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let config = VoicePolishConfig(configDir: scratch, secrets: InMemorySecretStore())
+        try AzureEnvironmentSetup.apply(ProcessInfo.processInfo.environment, to: config)
+        let polisher = AIPolisher(config: config)
+        var results: [[String: Any]] = []
+        for task in ["polish", "translation", "answer"] {
+            let started = Date()
+            var usage: TokenUsage?
+            var updates = 0
+            do {
+                let text: String = try await withCheckedThrowingContinuation { continuation in
+                    if task == "answer" {
+                        polisher.answer(question: "前面我说使用哪个服务？只回答服务名称。",
+                            history: [(question: "我正在使用 Azure OpenAI。", answer: "了解。")],
+                            onPartial: { _ in updates += 1 }, onUsage: { usage = $0 }) { continuation.resume(with: $0) }
+                    } else {
+                        polisher.polishCloudASROutput(text: "嗯，今天先测试 Azure OpenAI，不要删除历史记录，预算是五百美元。",
+                            outputLanguage: task == "translation" ? OutputLanguage.builtin[0] : nil,
+                            onUsage: { usage = $0 }) { continuation.resume(with: $0) }
+                    }
+                }
+                var record: [String: Any] = ["task": task, "status": "success", "text": text,
+                    "milliseconds": Int(Date().timeIntervalSince(started) * 1000), "streamUpdates": updates]
+                if let usage { record["inputTokens"] = usage.input; record["outputTokens"] = usage.output }
+                results.append(record)
+            } catch {
+                results.append(["task": task, "status": "failed", "error": error.localizedDescription])
+            }
+        }
+        let report: [String: Any] = ["author": "Zeno Ren", "deployment": config.string(forKey: "azure_openai_deployment") ?? "", "results": results]
+        let data = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: output, options: .withoutOverwriting)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: output.path)
+        print(String(decoding: data, as: UTF8.self))
+        if results.contains(where: { $0["status"] as? String != "success" }) { throw failure("Some live text checks failed; see the report") }
     }
     private static func tokens(_ text: String, pattern: String) -> [String] {
         let regex = try! NSRegularExpression(pattern: pattern)
