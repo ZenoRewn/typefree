@@ -1,2 +1,6 @@
 .gstack/
 .DS_Store
+mac/VoicePolishCore/.build/
+mac/dist/
+mac/evaluation/audio/
+mac/evaluation/runs/

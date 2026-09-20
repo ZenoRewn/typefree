@@ -16,6 +16,7 @@ enum AppLinks {
     static let sourceCodeURL = "https://github.com/kdsz001/typefree"
     /// Sparkle 更新源；同时作为 App 内「更新历史」的数据源（含各版本日期与更新说明）。
     static let appcastURL = "https://typefree.app/appcast.xml"
+    static var upstreamUpdatesEnabled: Bool { Bundle.main.object(forInfoDictionaryKey: "VPUpstreamUpdatesEnabled") as? Bool == true }
 }
 
 extension Bundle {
@@ -903,6 +904,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
 
     /// 菜单栏「检查更新…」转发到 Sparkle。
     @objc func checkForUpdates(_ sender: Any?) {
+        guard AppLinks.upstreamUpdatesEnabled else { return }
         updateUserDriver.beginUserInitiatedCheck()
         updater.checkForUpdates()
     }
@@ -912,10 +914,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
     }
 
     func showUpdateDetails(_ sender: Any?) {
+        guard AppLinks.upstreamUpdatesEnabled else { return }
         updateUserDriver.presentUpdateDetails()
     }
 
     func installPendingUpdate() {
+        guard AppLinks.upstreamUpdatesEnabled else { return }
         updateUserDriver.installPendingUpdate()
     }
 
@@ -1060,17 +1064,20 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         // （之前只能靠右键菜单粘贴）。
         setupMainMenu()
 
-        do {
-            try updater.start()
-            if updater.automaticallyChecksForUpdates,
-               updater.allowsAutomaticUpdates,
-               !updater.automaticallyDownloadsUpdates {
-                updater.automaticallyDownloadsUpdates = true
+        if AppLinks.upstreamUpdatesEnabled {
+            do {
+                try updater.start()
+                if updater.automaticallyChecksForUpdates,
+                   updater.allowsAutomaticUpdates,
+                   !updater.automaticallyDownloadsUpdates {
+                    updater.automaticallyDownloadsUpdates = true
+                }
+                debugLog("Sparkle updater started")
+            } catch {
+                debugLog("Sparkle updater failed: \(error.localizedDescription)")
             }
-            // Info.plist 中仍保持每天检查一次；这里不额外强制每次启动弹检查。
-            debugLog("Sparkle updater started")
-        } catch {
-            debugLog("Sparkle updater failed: \(error.localizedDescription)")
+        } else {
+            debugLog("Azure personal build: upstream updater disabled")
         }
 
         // 启动时只在「从未问过」时申请；已拒绝的不自动跳系统设置——
@@ -1260,7 +1267,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         }
         // 托管通道录音封顶（owner 出识别费，防开着不动烧钱）：试用 5 分钟；会员 9 分 50 秒——服务器单条上限 10 分钟，
         // 编码会多出零点几秒，留点余量免得整段被拒。到点正常停下并转写已录内容。
-        let hostedRoute = HostedRoute.current(ownKeyConfigured: cloudTranscriber.isConfigured())
+        let hostedRoute = cloudTranscriber.currentVersion().provider == .azure ? HostedRoute.none : HostedRoute.current(ownKeyConfigured: cloudTranscriber.isConfigured())
         if hostedRoute != .none {
             let cap: TimeInterval = hostedRoute == .member ? 590 : 300
             trialMaxRecordingTimer?.invalidate()
@@ -1274,13 +1281,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         return true
     }
 
-    /// 边录边发：cloudOnly 模式下建流式会话，并每 3s 取样一次提交已说完的段落。
+    /// 边录边发：cloudOnly 模式下建分段会话，并每 2s 取样一次提交已说完的段落。
     /// omni（音频直喂大模型）与关闭开关时不启用，退化为松手后整段识别。
     private func setupStreamingIfEligible() {
+        streamingSession?.cancel()
+        cloudTranscriber.cancelPendingRequests()
         streamingSession = nil
         streamingTimer?.invalidate()
         streamingTimer = nil
-        guard streamingEnabled, !processingMode.usesOmniDirectAudio else { return }
+        guard streamingEnabled, !processingMode.usesOmniDirectAudio, !voiceQuestionMode else { return }
 
         // 提交/尾巴都走同一识别版本（不跟随失败回退，保持简单）；试用/自带 key 路由由 transcribe 内部处理。
         let version = cloudTranscriber.currentVersion()
@@ -1319,6 +1328,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         isProcessing = true
         statusBar.setTitle("VP⏳")
         let mode = processingMode
+        let stoppedAt = Date()
 
         // 收起流式取样定时器，取出本次会话（可能为 nil：omni / 开关关）。
         streamingTimer?.invalidate()
@@ -1339,7 +1349,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
             }
 
             guard let session = session else {
-                self.pipeline.process(samples: samples, mode: mode)  // omni / 未启用流式：原路径
+                self.pipeline.process(samples: samples, mode: mode, processingStartedAt: stoppedAt)  // omni / 未启用流式：原路径
                 return
             }
             // 边录边发：松手时只剩尾巴要识别，先显示"识别中"，尾巴回来后走润色。
@@ -1352,10 +1362,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
                     switch result {
                     case .success(let rawText):
                         self.debugLog("Streaming finish success (\(rawText.count) chars)")
-                        self.pipeline.processTranscribedText(rawText, samples: samples, mode: mode)
+                        self.pipeline.processTranscribedText(rawText, samples: samples, mode: mode, processingStartedAt: stoppedAt)
                     case .failure(let error):
-                        self.debugLog("Streaming finish failed: \(error) — fallback to batch")
-                        self.pipeline.process(samples: samples, mode: mode)
+                        if self.cloudTranscriber.currentVersion().provider == .azure {
+                            self.pipeline.processTranscriptionFailure(error, samples: samples, processingStartedAt: stoppedAt)
+                        } else {
+                            self.debugLog("Streaming finish failed: \(error) — fallback to batch")
+                            self.pipeline.process(samples: samples, mode: mode, processingStartedAt: stoppedAt)
+                        }
                     }
                 }
             }
@@ -1386,6 +1400,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         trialMaxRecordingTimer = nil
         streamingTimer?.invalidate()
         streamingTimer = nil
+        streamingSession?.cancel()
+        cloudTranscriber.cancelPendingRequests()
         streamingSession = nil
         isRecording = false
         hotkeyManager?.recordingDidLeaveActiveState()
@@ -1418,11 +1434,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
                         self.answerPanel.setListening(.idle)
                         let history = followUp ? self.answerPanel.history : []
                         if followUp, self.answerPanel.isVisible { self.answerPanel.appendQuestion(question) } else { self.answerPanel.startThread(question: question) }
+                        self.answerPanel.model.searchAvailable = self.aiPolisher.supportsWebSearch
                         let askStarted = Date()
+                        var usage = TokenUsage()
                         let thread = self.answerPanel.threadID
                         self.aiPolisher.answer(question: question, history: history, onPartial: { [weak self] partial in
                             self?.answerPanel.updatePartial(partial)
-                        }) { [weak self] result in
+                        }, onUsage: { usage = $0 }) { [weak self] result in
                             DispatchQueue.main.async {
                                 guard let self else { return }
                                 self.finishAsk()
@@ -1431,7 +1449,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
                                     self.debugLog("ASK answered chars=\(answer.count)")
                                     self.answerPanel.finish(answer: answer)
                                     self.aiPolisher.writeAskLog(question: question, answer: answer, thread: thread,
-                                                                durationMs: Int(Date().timeIntervalSince(askStarted) * 1000))
+                                                                durationMs: Int(Date().timeIntervalSince(askStarted) * 1000), usage: usage)
                                 case .failure(let err):
                                     let reason = (err as? LocalizedError)?.errorDescription ?? "\(err)"
                                     self.debugLog("ASK failed: \(reason)")
@@ -1483,6 +1501,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         trialMaxRecordingTimer = nil
         streamingTimer?.invalidate()
         streamingTimer = nil
+        streamingSession?.cancel()
+        cloudTranscriber.cancelPendingRequests()
         streamingSession = nil
         pendingOverlayHide?.cancel()
         pendingOverlayHide = nil
@@ -1510,6 +1530,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         trialMaxRecordingTimer = nil
         streamingTimer?.invalidate()
         streamingTimer = nil
+        streamingSession?.cancel()
+        cloudTranscriber.cancelPendingRequests()
         streamingSession = nil
         pendingOverlayHide?.cancel()
         pendingOverlayHide = nil
@@ -1687,6 +1709,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         if isProcessing { return false }
 
         if processingMode.usesCloudTranscription && !cloudTranscriber.isConfigured() {
+            if cloudTranscriber.currentVersion().provider == .azure {
+                if showFeedback { overlayWindow.showHint(cloudTranscriber.missingConfigurationHint()) }
+                return false
+            }
             if !LicenseManager.shared.isActivated {
                 if TrialManager.shared.isInTrial {
                     // 7 天总额用完 = 试用结束（服务器会 429），别再上传音频白跑一趟
@@ -2187,7 +2213,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
                 if let warning = self.pendingPolishWarning {
                     self.pendingPolishWarning = nil
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                        let tip = warning.contains("额度") && !LicenseManager.shared.hasActiveMembership() ? " · 开通会员或填自己的 Key 不限量" : ""
+                        let tip = !self.aiPolisher.usesAzure && warning.contains("额度") && !LicenseManager.shared.hasActiveMembership() ? " · 开通会员或填自己的 Key 不限量" : ""
                         self.overlayWindow.showHint("已输出未润色文字（润色失败：\(warning)）\(tip)")
                     }
                 }

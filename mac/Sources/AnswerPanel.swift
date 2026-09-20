@@ -548,6 +548,7 @@ struct AnswerTurn: Identifiable {
 
 final class AnswerModel: ObservableObject {
     @Published var turns: [AnswerTurn] = []
+    @Published var searchAvailable = false
     @Published var pinned = false
     @Published var recording = false
     @Published var cancelArmed = false
@@ -657,7 +658,7 @@ struct AnswerView: View {
                 .fill(accent)
                 .frame(width: 4, height: 30)
             VStack(alignment: .leading, spacing: 2) {
-                Text(model.recording ? "正在听…" : (model.turns.count > 1 ? "问 AI · 第 \(headerTurn + 1) 轮" : "问 AI"))
+                Text(model.recording ? "正在听…" : ((model.turns.count > 1 ? "问 AI · 第 \(headerTurn + 1) 轮" : "问 AI") + (model.searchAvailable ? "" : " · 不联网搜索")))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(accent)
                 Text(model.turns.indices.contains(headerTurn) ? model.turns[headerTurn].question : "")

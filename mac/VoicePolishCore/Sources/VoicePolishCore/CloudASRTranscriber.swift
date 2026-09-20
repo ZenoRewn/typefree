@@ -6,6 +6,7 @@ public final class CloudASRTranscriber {
     public enum ASRProvider {
         case volcano   // 火山引擎
         case bailian   // 阿里百炼（DashScope）
+        case azure
     }
 
     /// 可切换的识别版本，各有独立免费额度：火山三档 + 百炼一档。
@@ -15,11 +16,17 @@ public final class CloudASRTranscriber {
         case standard   // 火山标准版 1.0：异步 submit + 轮询 query
         case v2         // 火山 2.0(seedasr)：异步 submit + 轮询 query
         case bailian    // 百炼 qwen3-asr-flash：同步 OpenAI 兼容接口
+        case azureOpenAI = "azure_openai"
+        case azureSpeech = "azure_speech"
+        case azureMAI = "azure_mai"
+
+        public var azureKind: AzureASRKind? { AzureASRKind(rawValue: rawValue) }
 
         public var provider: ASRProvider {
             switch self {
             case .turbo, .standard, .v2: return .volcano
             case .bailian: return .bailian
+            case .azureOpenAI, .azureSpeech, .azureMAI: return .azure
             }
         }
 
@@ -29,7 +36,7 @@ public final class CloudASRTranscriber {
             case .turbo: return "volc.bigasr.auc_turbo"
             case .standard: return "volc.bigasr.auc"
             case .v2: return "volc.seedasr.auc"
-            case .bailian: return ""
+            case .bailian, .azureOpenAI, .azureSpeech, .azureMAI: return ""
             }
         }
 
@@ -37,13 +44,16 @@ public final class CloudASRTranscriber {
             switch self {
             case .turbo, .standard, .v2: return resourceID
             case .bailian: return "qwen3-asr-flash"
+            case .azureOpenAI: return "Azure OpenAI transcription"
+            case .azureSpeech: return "Azure Speech Fast"
+            case .azureMAI: return "MAI-Transcribe-2"
             }
         }
 
         /// true = 同步一步出结果（极速版、百炼）；false = 异步 submit/query（火山标准版/2.0）
         public var isSync: Bool {
             switch self {
-            case .turbo, .bailian: return true
+            case .turbo, .bailian, .azureOpenAI, .azureSpeech, .azureMAI: return true
             case .standard, .v2: return false
             }
         }
@@ -55,6 +65,9 @@ public final class CloudASRTranscriber {
             case .standard: return "标准版"
             case .v2: return "2.0"
             case .bailian: return "百炼"
+            case .azureOpenAI: return "Azure GPT 转写"
+            case .azureSpeech: return "Azure Speech Fast"
+            case .azureMAI: return "MAI-Transcribe-2"
             }
         }
 
@@ -64,7 +77,7 @@ public final class CloudASRTranscriber {
             case .turbo: return .standard
             case .standard: return .v2
             case .v2: return .bailian
-            case .bailian: return nil
+            case .bailian, .azureOpenAI, .azureSpeech, .azureMAI: return nil
             }
         }
     }
@@ -126,10 +139,28 @@ public final class CloudASRTranscriber {
     private static let bailianURL = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
     private static let bailianModel = ASRVersion.bailian.modelIdentifier
 
-    private let config = VoicePolishConfig.shared
+    private let config: VoicePolishConfig
+    private let session: URLSession
+    private let azureFactory: (AzureASRKind) -> FileTranscribing
+    private let requestLock = NSLock()
+    private var activeRequests: [UUID: AIRequestCancelling] = [:]
+    private var requestGeneration = 0
     public var debugLog: ((String) -> Void)?
 
-    public init() {}
+    public init(config: VoicePolishConfig = .shared, session: URLSession = .shared,
+                azureFactory: ((AzureASRKind) -> FileTranscribing)? = nil) {
+        self.config = config; self.session = session
+        self.azureFactory = azureFactory ?? { AzureFileTranscriber(kind: $0, config: config, session: session) }
+    }
+
+    public func cancelPendingRequests() {
+        requestLock.lock()
+        requestGeneration += 1
+        let requests = Array(activeRequests.values)
+        activeRequests.removeAll()
+        requestLock.unlock()
+        requests.forEach { $0.cancel() }
+    }
 
     // 热词词表统一由 PersonalVocabulary 提供（内置 + 自定义 + 个人词库）
 
@@ -142,11 +173,16 @@ public final class CloudASRTranscriber {
         switch version.provider {
         case .volcano: return volcanoCredentials() != nil
         case .bailian: return dashscopeAPIKey() != nil
+        case .azure: return (try? AzureConfiguration.speech(config: config, kind: version.azureKind!)) != nil
         }
     }
 
     public func missingConfigurationHint() -> String {
-        "请配置火山引擎的 bigasr_api_key，或阿里百炼的 dashscope_api_key"
+        if currentVersion().provider == .azure {
+            do { _ = try AzureConfiguration.speech(config: config, kind: currentVersion().azureKind!) }
+            catch { return error.localizedDescription }
+        }
+        return "请在模型设置中配置所选语音识别服务的凭据"
     }
 
     // MARK: - 当前识别版本
@@ -220,9 +256,14 @@ public final class CloudASRTranscriber {
     /// 明显缩短长录音等待；短录音、无停顿录音与 transcribe 完全一致。
     /// 并发上限默认 5，可用隐藏配置 chunk_asr_max_concurrent 调整；设为 1 即关闭分段（应急开关）。
     public func transcribeAuto(samples: [Float], sampleRate: Int = 16000, version: ASRVersion, completion: @escaping (Result<String, Error>) -> Void) {
+        requestLock.lock(); let generation = requestGeneration; requestLock.unlock()
         // 百炼限流是 100 RPM 且突发按秒级（约 1.6 次/秒）判定，一口气 5 段易被拒且其报错不走重试，
         // 故百炼降到 2 路并发；火山极速版官方默认 5 并发、标准版/2.0 为 20 QPS，用满 5 路没问题。
-        let maxConcurrent = min(chunkMaxConcurrent(), version == .bailian ? 2 : Int.max)
+        let providerLimit: Int
+        if version.provider == .azure {
+            providerLimit = max(1, min(5, Int(config.string(forKey: "azure_asr_max_concurrent") ?? "2") ?? 2))
+        } else { providerLimit = version == .bailian ? 2 : Int.max }
+        let maxConcurrent = min(chunkMaxConcurrent(), providerLimit)
         guard maxConcurrent > 1 else {
             transcribe(samples: samples, sampleRate: sampleRate, version: version, completion: completion)
             return
@@ -243,6 +284,8 @@ public final class CloudASRTranscriber {
         // 永不回调 → 整次识别永久挂起（历史记录「重试」卡死不出结果就是这个原因）。
         // 这不会造成循环引用：闭包由协调器持有，识别结束即释放。
         ChunkedASRCoordinator.run(samples: samples, ranges: ranges, maxConcurrent: maxConcurrent, transcribeChunk: { index, chunk, chunkCompletion in
+            self.requestLock.lock(); let cancelled = generation != self.requestGeneration; self.requestLock.unlock()
+            if cancelled { chunkCompletion(.failure(URLError(.cancelled))); return }
             self.debugLog?("Cloud ASR chunk \(index + 1)/\(ranges.count) started")
             self.transcribe(samples: chunk, sampleRate: sampleRate, version: version, completion: chunkCompletion)
         }, completion: completion)
@@ -259,6 +302,36 @@ public final class CloudASRTranscriber {
 
     /// 用指定版本识别。
     public func transcribe(samples: [Float], sampleRate: Int = 16000, version: ASRVersion, completion: @escaping (Result<String, Error>) -> Void) {
+        // Explicit Azure selection is always direct, even with missing credentials
+        // or an active hosted membership. Never upload to a different vendor.
+        if let kind = version.azureKind {
+            let id = UUID()
+            requestLock.lock()
+            let generation = requestGeneration
+            requestLock.unlock()
+            // Completion can be synchronous on invalid configuration; track that
+            // before registering the returned cancellable.
+            let state = AzureRegistrationState()
+            let request = azureFactory(kind).transcribe(samples: samples, sampleRate: sampleRate) { result in
+                self.requestLock.lock()
+                state.finished = true
+                self.activeRequests.removeValue(forKey: id)
+                let cancelled = generation != self.requestGeneration
+                self.requestLock.unlock()
+                if cancelled { completion(.failure(URLError(.cancelled))); return }
+                completion(result.flatMap { output in
+                    guard output.completeness == .complete else { return .failure(AzureServiceError.incomplete) }
+                    if output.text.isEmpty { return .failure(TranscriptionError.noSpeech) }
+                    return .success(output.text)
+                })
+            }
+            requestLock.lock()
+            let cancelled = generation != requestGeneration
+            if let request, !state.finished, !cancelled { activeRequests[id] = request }
+            requestLock.unlock()
+            if cancelled { request?.cancel() }
+            return
+        }
         // 优先压缩为 AAC/M4A 上传（体积约为 WAV 的 1/10，弱网更快、更不易超时），编码失败回退 WAV
         let audioData: Data
         let audioFormat: String
@@ -308,6 +381,8 @@ public final class CloudASRTranscriber {
         let budget = Self.recognitionBudget(audioSeconds: audioSeconds)
 
         switch version.provider {
+        case .azure:
+            completion(.failure(TranscriptionError.missingCredentials)) // handled above
         case .volcano:
             guard let credentials = volcanoCredentials() else {
                 completion(.failure(TranscriptionError.missingCredentials))
@@ -399,7 +474,7 @@ public final class CloudASRTranscriber {
 
         // 注意：不要用 [weak self]。测试连接等场景用临时实例，请求发出后实例即释放，
         // weak self 会变 nil 导致 completion 永不回调（界面卡在"测试中…"）。强持有 self 直到回调。
-        URLSession.shared.dataTask(with: request) { data, response, error in
+        session.dataTask(with: request) { data, response, error in
             if let error = error {
                 completion(.failure(TranscriptionError.network(underlying: error)))
                 return
@@ -437,7 +512,7 @@ public final class CloudASRTranscriber {
             return
         }
 
-        URLSession.shared.dataTask(with: submitReq) { _, response, error in
+        session.dataTask(with: submitReq) { _, response, error in
             if let error = error {
                 completion(.failure(TranscriptionError.network(underlying: error)))
                 return
@@ -465,7 +540,7 @@ public final class CloudASRTranscriber {
         }
         queryReq.httpBody = try? JSONSerialization.data(withJSONObject: [String: Any]())
 
-        URLSession.shared.dataTask(with: queryReq) { data, response, error in
+        session.dataTask(with: queryReq) { data, response, error in
             if let error = error {
                 completion(.failure(TranscriptionError.network(underlying: error)))
                 return
@@ -523,7 +598,7 @@ public final class CloudASRTranscriber {
             return
         }
         // 同样不用 [weak self]，保证临时实例存活到回调。
-        URLSession.shared.dataTask(with: request) { data, _, error in
+        session.dataTask(with: request) { data, _, error in
             if let error = error {
                 completion(.failure(TranscriptionError.network(underlying: error)))
                 return
@@ -686,3 +761,6 @@ public final class CloudASRTranscriber {
         return nil
     }
 }
+
+// Protected by CloudASRTranscriber.requestLock.
+private final class AzureRegistrationState { var finished = false }

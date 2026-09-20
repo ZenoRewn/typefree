@@ -1114,6 +1114,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var variantPopoverEntryIndex: Int = -1
     private var vocabFilter = 0   // 0=所有 1=自动学习 2=手动添加
 
+    private var azureFields: [String: NSTextField] = [:]
+    private var azureAskTestResult: NSTextField?
     private var bigASRAPIKeyField: NSSecureTextField?
     private var bailianKeyField: NSSecureTextField?
     private var asrVersionControl: VPSegmentedControl?
@@ -3400,8 +3402,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             case .none: return nil
             }
         }
-        let asrHosted = hostedRow(ownKey: asrOK)
-        let polishHosted = hostedRow(ownKey: polishOK)
+        let asrHosted = CloudASRTranscriber().currentVersion().provider == .azure ? nil : hostedRow(ownKey: asrOK)
+        let polishHosted = AIPolisher(config: config).usesAzure ? nil : hostedRow(ownKey: polishOK)
 
         let rows: [(String, String, Bool, String, Selector?)] = [
             ("麦克风", micStatus.sub, micStatus.ok, micStatus.tail,
@@ -3412,15 +3414,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             asrHosted != nil
                 ? ("语音识别", asrHosted!.sub, true, asrHosted!.tail, nil)
                 : asrOK
-                    ? ("语音识别", "BigASR 可用", true, "已配置", nil)
-                    : ("语音识别", "请填写 ASR Key", false, "未配置", nil),
+                    ? ("语音识别", CloudASRTranscriber().currentVersion().displayName + " 已配置", true, "已配置", nil)
+                    : ("语音识别", "请补全所选识别服务的连接配置", false, "未配置", nil),
             polishOff
                 ? ("AI 润色", "已选「不优化」，直接输出识别原文", true, "已关闭", nil)
                 : polishHosted != nil
                     ? ("AI 润色", polishHosted!.sub, true, polishHosted!.tail, nil)
                     : polishOK
                         ? ("AI 润色", "可整理文本", true, "已配置", nil)
-                        : ("AI 润色", "请填写润色 Key", false, "未配置", nil),
+                        : ("AI 润色", "请补全文本服务的连接配置", false, "未配置", nil),
         ]
 
         let allOK = rows.allSatisfy { $0.2 }
@@ -3483,7 +3485,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private func healthAllOK() -> Bool {
         let hosted = HostedRoute.current(ownKeyConfigured: false) != .none   // 会员/试用走托管通道，不算缺 Key
         return micStatusInfo().ok && AXIsProcessTrusted()
-            && (CloudASRTranscriber().isConfigured() || hosted) && (isPolishConfigured() || hosted)
+            && (CloudASRTranscriber().isConfigured() || (hosted && CloudASRTranscriber().currentVersion().provider != .azure))
+            && (isPolishConfigured() || (hosted && !AIPolisher(config: config).usesAzure))
     }
 
     @objc private func toggleHealthExpanded() {
@@ -3916,7 +3919,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     @objc private func asrProviderChanged(_ sender: VPSegmentedControl) {
-        let provider: CloudASRTranscriber.ASRProvider = (sender.selectedSegment == 1) ? .bailian : .volcano
+        let provider: CloudASRTranscriber.ASRProvider = sender.selectedSegment == 2 ? .azure : (sender.selectedSegment == 1 ? .bailian : .volcano)
         switch provider {
         case .volcano:
             // 回到火山：之前若就是火山某档则保留，否则用极速版
@@ -3925,6 +3928,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             config.save(values: ["bigasr_version": v.rawValue])
         case .bailian:
             config.save(values: ["bigasr_version": "bailian"])
+        case .azure:
+            let current = CloudASRTranscriber().currentVersion()
+            config.save(value: current.provider == .azure ? current.rawValue : "azure_openai", forKey: "bigasr_version")
         }
         refreshASRFields(for: provider)
         // 识别服务商变了，优化卡片可能要在「填框」和「已复用」之间切换，刷新一下
@@ -3971,6 +3977,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
             asrGetKeyButton?.identifier = NSUserInterfaceItemIdentifier(AppLinks.apiKeyGuideURL)
 
+        case .azure:
+            let modes = makeAzureChoice(key: "bigasr_version", choices: [
+                ("GPT 文件转写", "azure_openai"), ("Speech Fast", "azure_speech"), ("MAI-Transcribe-2（预览）", "azure_mai")], defaultValue: "azure_openai")
+            container.addArrangedSubview(modes)
+            modes.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
+            let hint = label("使用下方 Azure 连接配置。音频直连所选资源；配置缺失或调用失败不会切换到其他服务商。", size: 12, weight: .regular, color: theme.text3)
+            hint.maximumNumberOfLines = 0
+            container.addArrangedSubview(hint)
+            hint.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
+            asrGetKeyButton?.identifier = NSUserInterfaceItemIdentifier("https://ai.azure.com/")
         case .bailian:
             let keyField = makeSecureField(config.string(forKey: "dashscope_api_key"))
             keyField.delegate = self
@@ -3992,6 +4008,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         switch provider {
         case .volcano: return 0
         case .bailian: return 1
+        case .azure: return 2
         }
     }
 
@@ -4000,7 +4017,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         case .turbo: return 0
         case .standard: return 1
         case .v2: return 2
-        case .bailian: return 0
+        case .bailian, .azureOpenAI, .azureSpeech, .azureMAI: return 0
         }
     }
 
@@ -4066,6 +4083,120 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         columns.addArrangedSubview(polCard)
         recCard.heightAnchor.constraint(equalTo: polCard.heightAnchor).isActive = true   // 两卡片等高、底部对齐
         stack.addArrangedSubview(columns)
+        stack.addArrangedSubview(makeAzureConfigurationCard())
+    }
+
+    // Azure connections are shared by the recognition and text cards, so there is
+    // only one editor for each secret. Author: Zeno Ren.
+    private func makeAzureConfigurationCard() -> NSView {
+        azureFields.removeAll()
+        let card = makeCard()
+        let inner = NSStackView()
+        inner.orientation = .vertical
+        inner.alignment = .leading
+        inner.spacing = 10
+        inner.edgeInsets = NSEdgeInsets(top: 18, left: 18, bottom: 18, right: 18)
+        func add(_ view: NSView) {
+            inner.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: inner.widthAnchor, constant: -36).isActive = true
+        }
+        add(label("Azure 连接", size: 15, weight: .semibold, color: theme.text))
+        let description = label("上方选择 Azure 后生效。Key 仅存本机钥匙串；修改后自动保存。部署名称请填写 Azure 中实际创建的名称。", size: 12, weight: .regular, color: theme.text3)
+        description.maximumNumberOfLines = 0
+        add(description)
+        add(label("Azure OpenAI · 文本与 GPT 转写共用资源", size: 13, weight: .medium, color: theme.text))
+        add(makeAzureField("资源地址", key: "azure_openai_endpoint", placeholder: "https://资源名.openai.azure.com"))
+        add(makeAzureField("API Key", key: "azure_openai_api_key", placeholder: "Azure OpenAI Key", secret: true))
+        add(makeAzureField("整理／翻译部署", key: "azure_openai_deployment", placeholder: "例如 my-polisher（实际部署名称）"))
+        add(makeAzureChoiceRow("整理模型类型", key: "azure_openai_model_family", choices: [("普通模型（如 GPT-4.1-mini）", "standard"), ("推理模型（如 GPT-5 系列）", "reasoning")], defaultValue: "standard"))
+        add(makeAzureField("问答部署（可选）", key: "azure_openai_ask_deployment", placeholder: "留空沿用整理部署"))
+        add(makeAzureChoiceRow("问答模型类型", key: "azure_openai_ask_model_family", choices: [("沿用整理类型", ""), ("普通模型", "standard"), ("推理模型", "reasoning")], defaultValue: ""))
+        add(makeAzureField("GPT 转写部署", key: "azure_openai_transcription_deployment", placeholder: "gpt-transcribe 或 GPT-4o 转写模型的部署名称"))
+        let askRow = NSStackView()
+        askRow.orientation = .horizontal; askRow.spacing = 10
+        askRow.addArrangedSubview(VPButton(title: "▷ 测试问答部署", style: .secondary, size: .regular, theme: theme, target: self, action: #selector(testAzureAskConnection(_:))))
+        let result = label("问答不联网搜索", size: 12, weight: .regular, color: theme.text3)
+        azureAskTestResult = result
+        askRow.addArrangedSubview(result)
+        add(askRow)
+        add(label("Azure Speech · Fast 与 MAI 共用资源", size: 13, weight: .medium, color: theme.text))
+        add(makeAzureField("资源地址", key: "azure_speech_endpoint", placeholder: "https://资源名.cognitiveservices.azure.com"))
+        add(makeAzureField("API Key", key: "azure_speech_api_key", placeholder: "Azure Speech Key", secret: true))
+        add(makeAzureField("语言提示（可选）", key: "azure_speech_locale", placeholder: "中英混说留空；MAI 示例 zh，Fast 示例 zh-CN"))
+        add(makeAzureChoiceRow("MAI 转写风格", key: "azure_speech_style", choices: [("逐字保留（建议用于比较）", "verbatim"), ("清理口头语", "clean")], defaultValue: "verbatim"))
+        let note = label("MAI-Transcribe-2 为预览版，需要受支持区域的 Speech 资源。测试连接会发送简短测试文本或静音音频，并产生少量用量。Author: Zeno Ren", size: 11.5, weight: .regular, color: theme.text3)
+        note.maximumNumberOfLines = 0
+        add(note)
+        mount(inner, in: card)
+        return card
+    }
+
+    private func makeAzureField(_ title: String, key: String, placeholder: String, secret: Bool = false) -> NSView {
+        let field: NSTextField = secret ? makeSecureField(config.string(forKey: key)) : NSTextField(string: config.string(forKey: key) ?? "")
+        field.identifier = NSUserInterfaceItemIdentifier("azure:" + key)
+        field.delegate = self
+        field.setAccessibilityLabel(title)
+        azureFields[key] = field
+        return makeFieldRow(label: title, control: field, placeholder: placeholder)
+    }
+
+    private func makeAzureChoice(key: String, choices: [(String, String)], defaultValue: String) -> NSPopUpButton {
+        let control = NSPopUpButton(frame: .zero, pullsDown: false)
+        control.translatesAutoresizingMaskIntoConstraints = false
+        control.identifier = NSUserInterfaceItemIdentifier(key)
+        for (title, value) in choices { control.addItem(withTitle: title); control.lastItem?.representedObject = value }
+        let current = config.string(forKey: key) ?? defaultValue
+        control.selectItem(at: choices.firstIndex { $0.1 == current } ?? 0)
+        control.target = self; control.action = #selector(azureChoiceChanged(_:))
+        return control
+    }
+
+    private func makeAzureChoiceRow(_ title: String, key: String, choices: [(String, String)], defaultValue: String) -> NSView {
+        let control = makeAzureChoice(key: key, choices: choices, defaultValue: defaultValue)
+        control.setAccessibilityLabel(title)
+        let row = NSStackView()
+        row.orientation = .vertical; row.alignment = .leading; row.spacing = 4
+        row.addArrangedSubview(label(title, size: 12.5, weight: .medium, color: theme.text2))
+        row.addArrangedSubview(control)
+        control.widthAnchor.constraint(equalTo: row.widthAnchor).isActive = true
+        return row
+    }
+
+    @objc private func azureChoiceChanged(_ sender: NSPopUpButton) {
+        guard let key = sender.identifier?.rawValue, let value = sender.selectedItem?.representedObject as? String else { return }
+        config.save(value: value, forKey: key)
+        asrTestResultLabel?.stringValue = ""
+        polishTestResultLabel?.stringValue = ""
+        invalidate(.home)
+    }
+
+    private func persistAzureFields() -> Bool {
+        var success = true
+        for (key, field) in azureFields {
+            let value = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if key.hasSuffix("_api_key") { success = config.saveSecret(value, forKey: key) && success }
+            else { config.save(value: value, forKey: key) }
+        }
+        return success
+    }
+
+    @objc private func testAzureAskConnection(_ sender: NSButton) {
+        guard persistAzureFields() else {
+            setTestResult(azureAskTestResult, ok: false, text: "Key 保存失败，请重试")
+            return
+        }
+        sender.isEnabled = false
+        azureAskTestResult?.stringValue = "测试中…"
+        AzureTextGenerator(config: config).generate(task: .answer, messages: [["role": "user", "content": "请仅回答 OK"]], onPartial: nil) { [weak self, weak sender] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                sender?.isEnabled = true
+                switch result {
+                case .success: self.setTestResult(self.azureAskTestResult, ok: true, text: "✓ 问答部署连接成功 · 不联网搜索")
+                case .failure(let error): self.setTestResult(self.azureAskTestResult, ok: false, text: Self.shortError(error))
+                }
+            }
+        }
     }
 
     /// 把卡片顶到列顶部：底部加弹性占位吸收多余高度，避免被另一列拉伸而撑开内容。
@@ -4255,7 +4386,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         // 服务商分段：火山引擎 / 百炼(阿里)
         let providerLabel = label("服务商", size: 12.5, weight: .medium, color: theme.text2)
         let providerSeg = VPSegmentedControl(
-            labels: ["火山引擎（豆包）", "百炼（阿里）"],
+            labels: ["火山引擎", "百炼", "Azure"],
             trackBg: theme.cardAlt, trackBorder: theme.sep,
             selBg: theme.segSelBg, selBorder: theme.sep,
             selText: theme.text, normalText: theme.text2,
@@ -4263,8 +4394,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let asrProviderNow = CloudASRTranscriber().currentVersion().provider
         providerSeg.selectedSegment = Self.asrProviderSegmentIndex(for: asrProviderNow)
         asrProviderControl = providerSeg
-        // 9-15 Ray：识别服务商只留火山，百炼选项隐藏；已经在用百炼的老用户仍能看到分段（好切回来）
-        let showASRProviderSeg = asrProviderNow == .bailian
 
         // 动态区：随服务商切换（火山→Key+版本三选；百炼→DashScope Key+模型说明）
         let keyContainer = NSStackView()
@@ -4303,27 +4432,22 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         inner.edgeInsets = NSEdgeInsets(top: 16, left: 18, bottom: 16, right: 18)
         inner.addArrangedSubview(headRow)
         inner.addArrangedSubview(desc)
-        if showASRProviderSeg {
-            inner.addArrangedSubview(providerLabel)
-            inner.addArrangedSubview(providerSeg)
-        }
+        inner.addArrangedSubview(providerLabel)
+        inner.addArrangedSubview(providerSeg)
         inner.addArrangedSubview(keyContainer)
         inner.addArrangedSubview(getKey)
         inner.addArrangedSubview(testRow)
         inner.setCustomSpacing(4, after: headRow)
         inner.setCustomSpacing(14, after: desc)
-        if showASRProviderSeg {
-            inner.setCustomSpacing(6, after: providerLabel)
-            inner.setCustomSpacing(12, after: providerSeg)
-        }
+        inner.setCustomSpacing(6, after: providerLabel)
+        inner.setCustomSpacing(12, after: providerSeg)
         inner.setCustomSpacing(12, after: getKey)
 
         let filler = NSView()
         filler.setContentHuggingPriority(.init(1), for: .vertical)
         inner.addArrangedSubview(filler)
 
-        // 分段被隐藏时不在视图树里，不能给它挂宽度约束（否则抛异常，整页空白）
-        for v in (showASRProviderSeg ? [desc, providerSeg, keyContainer, testRow] : [desc, keyContainer, testRow]) {
+        for v in [desc, providerSeg, keyContainer, testRow] {
             v.widthAnchor.constraint(equalTo: inner.widthAnchor, constant: -36).isActive = true
         }
 
@@ -4351,8 +4475,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         // Provider selector: 通义千问 / 豆包 / 不优化（阿里润色更强，作为推荐放最前）
         // 自绘分段控件，软填充观感（详见 VPSegmentedControl）
         let current = config.string(forKey: "polish_provider") ?? "qwen"
-        // 9-15 Ray：润色只留「百炼 / 不优化」，豆包隐藏；已经选了豆包的老用户仍显示三段
-        polishSegProviders = current == "doubao" ? ["qwen", "doubao", "none"] : ["qwen", "none"]
+        // Keep existing Doubao selections visible alongside Azure.
+        polishSegProviders = current == "doubao" ? ["qwen", "doubao", "azure_openai", "none"] : ["qwen", "azure_openai", "none"]
         let seg = VPSegmentedControl(
             labels: polishSegProviders.map { Self.polishProviderLabel($0) },
             trackBg: theme.cardAlt,
@@ -4522,13 +4646,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     /// 润色分段当前显示的服务商顺序（豆包默认隐藏，见 buildPolishCard）
-    private var polishSegProviders: [String] = ["qwen", "none"]
+    private var polishSegProviders: [String] = ["qwen", "azure_openai", "none"]
 
     private static func polishProviderLabel(_ provider: String) -> String {
         switch provider {
-        case "doubao": return "火山引擎（豆包）"
+        case "doubao": return "豆包"
+        case "azure_openai": return "Azure GPT"
         case "none": return "不优化"
-        default: return "百炼（阿里）"
+        default: return "百炼"
         }
     }
 
@@ -4554,6 +4679,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         container.arrangedSubviews.forEach { $0.removeFromSuperview() }
 
         switch provider {
+        case "azure_openai":
+            let hint = label("使用下方 Azure 文本部署整理、翻译和问答。问答可单独选择部署；首版不联网搜索。", size: 12, weight: .regular, color: theme.text3)
+            hint.maximumNumberOfLines = 0
+            container.addArrangedSubview(hint)
+            hint.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
+            polishGetKeyButton?.isHidden = false
+            polishGetKeyButton?.identifier = NSUserInterfaceItemIdentifier("https://ai.azure.com/")
+            polishTestButton?.isEnabled = true
+            polishTestButton?.title = "▷ 测试连接"
         case "none":
             let hint = label("直接输出识别原文，不做整理。", size: 12.5, weight: .regular, color: theme.text3)
             hint.maximumNumberOfLines = 0
@@ -5224,7 +5358,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     /// Persist the model-tab field values to the local config file.
     /// Drops zhipu_api_key entirely; leaves any existing stored value for that key untouched.
-    private func persistModelFields() {
+    @discardableResult
+    private func persistModelFields() -> Bool {
         // 各家 API Key 直接走 saveSecret（写钥匙串 + 校验）；field 为 nil 时不动，避免清空已存的 key。
         // 空字符串 = 删除该 key；saveSecret 失败（钥匙串写不进）则提示重试，不静默成功。
         var secretOK = true
@@ -5240,16 +5375,18 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         if bailianKeyField != nil || dashscopeAPIKeyField != nil {
             secretOK = config.saveSecret(!dsBailian.isEmpty ? dsBailian : dsPolish, forKey: "dashscope_api_key") && secretOK
         }
+        secretOK = persistAzureFields() && secretOK
         config.save(values: ["polish_provider": polishProviderControl.map { polishProvider(forSegment: $0.selectedSegment) } ?? "qwen"])
         if !secretOK {
             presentHistoryActionResult(success: false, message: "API Key 保存到钥匙串失败，请重试")
         }
         // 首页"语音识别 / AI 润色"健康卡依赖这些配置
         invalidate(.home)
+        return secretOK
     }
 
     @objc private func testRecognitionConnection() {
-        persistModelFields()
+        guard persistModelFields() else { return }
         asrTestButton?.isEnabled = false
         asrTestResultLabel?.textColor = theme.text3
         asrTestResultLabel?.stringValue = "测试中…"
@@ -5283,7 +5420,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     @objc private func testPolishConnection() {
         let provider = polishProviderControl.map { polishProvider(forSegment: $0.selectedSegment) } ?? "qwen"
         guard provider != "none" else { return }
-        persistModelFields()
+        guard persistModelFields() else { return }
         polishTestButton?.isEnabled = false
         polishTestResultLabel?.textColor = theme.text3
         polishTestResultLabel?.stringValue = "测试中…"
@@ -5309,6 +5446,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         guard let field = obj.object as? NSTextField else { return }
         if let id = field.identifier?.rawValue, id.hasPrefix("olang:") {
             saveOutputLanguagePhrases(id: String(id.dropFirst(6)), text: field.stringValue)
+            return
+        }
+        if field.identifier?.rawValue.hasPrefix("azure:") == true {
+            persistModelFields()
             return
         }
         // 识别(百炼)与优化(通义千问)的 DashScope Key 框联动，保持一致
@@ -6697,6 +6838,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         logoStack.addArrangedSubview(logoBox)
         logoStack.addArrangedSubview(name)
         logoStack.addArrangedSubview(sub)
+        logoStack.addArrangedSubview(label("Azure integration · Author: Zeno Ren", size: 12, weight: .regular, color: theme.text3))
         logoStack.setCustomSpacing(4, after: name)
 
         if LicenseManager.shared.isActivated {
@@ -6718,10 +6860,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
         let updateButton = VPButton(title: hasPendingUpdate ? "查看新版本" : "检查更新…", style: .secondary, size: .regular,
                                     theme: theme, target: self, action: #selector(checkForUpdatesTapped(_:)))
+        if !AppLinks.upstreamUpdatesEnabled {
+            updateButton.title = "Azure 自用版 · 手动更新"
+            updateButton.isEnabled = false
+        }
         updateButton.translatesAutoresizingMaskIntoConstraints = false
         updateButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 112).isActive = true
+        let lastInfo = logoStack.arrangedSubviews.last!
         logoStack.addArrangedSubview(updateButton)
-        logoStack.setCustomSpacing(14, after: LicenseManager.shared.isActivated ? logoStack.arrangedSubviews[3] : sub)
+        logoStack.setCustomSpacing(14, after: lastInfo)
 
         mount(logoStack, in: card)
         stack.addArrangedSubview(card)
@@ -6922,17 +7069,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     private func isPolishConfigured() -> Bool {
-        let provider = config.string(forKey: "polish_provider") ?? "qwen"
-        switch provider {
-        case "qwen":
-            return !(config.string(forKey: "dashscope_api_key", envKey: "DASHSCOPE_API_KEY") ?? "").isEmpty
-        case "zhipu":
-            return !(config.string(forKey: "zhipu_api_key", envKey: "ZHIPU_API_KEY") ?? "").isEmpty
-        case "none":
-            return true   // 用户主动选了「不优化」，不是没配置
-        default:
-            return !(config.string(forKey: "ark_api_key", envKey: "ARK_API_KEY") ?? "").isEmpty
-        }
+        AIPolisher(config: config).isConfigured()
     }
 
     private func quickHistoryLineCount() -> Int {

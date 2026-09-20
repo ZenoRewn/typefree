@@ -12,6 +12,7 @@ let package = Package(
             name: "VoicePolishCore",
             targets: ["VoicePolishCore"]
         ),
+        .executable(name: "AzureEvaluate", targets: ["AzureEvaluate"]),
     ],
     targets: [
         .target(
@@ -25,6 +26,7 @@ let package = Package(
             name: "VoicePolishCoreTests",
             dependencies: ["VoicePolishCore"],
             path: "Tests/VoicePolishCoreTests"
-        )
+        ),
+        .executableTarget(name: "AzureEvaluate", dependencies: ["VoicePolishCore"], path: "Sources/AzureEvaluate")
     ]
 )

@@ -98,7 +98,23 @@ public class AIPolisher {
     public var debugLog: ((String) -> Void)?
     public var polishLogAppNameProvider: (() -> String)?
 
-    public init() {}
+    private let config: VoicePolishConfig
+    private let session: URLSession
+    private let azureGenerator: TextGenerating
+
+    public init(config: VoicePolishConfig = .shared, session: URLSession = .shared,
+                azureGenerator: TextGenerating? = nil) {
+        self.config = config; self.session = session
+        self.azureGenerator = azureGenerator ?? AzureTextGenerator(config: config, session: session)
+    }
+
+    public var usesAzure: Bool { config.string(forKey: "polish_provider") == "azure_openai" }
+    public var supportsWebSearch: Bool { (config.string(forKey: "polish_provider") ?? "qwen") == "qwen" }
+    public func isConfigured() -> Bool {
+        if usesAzure { return (try? AzureTextConfiguration(config: config, task: .polish)) != nil }
+        return !isPolishEnabled() || polishProvider() != nil
+    }
+
 
     public struct PolishSelection {
         public let provider: String
@@ -110,13 +126,14 @@ public class AIPolisher {
         }
     }
 
-    public static func currentPolishSelection() -> PolishSelection {
-        let config = VoicePolishConfig.shared
+    public static func currentPolishSelection(config: VoicePolishConfig = .shared) -> PolishSelection {
         let provider = config.string(forKey: "polish_provider") ?? "qwen"
         if isPolishDisabled(provider: provider) {
             return PolishSelection(provider: "none", model: nil)
         }
         switch provider {
+        case "azure_openai":
+            return PolishSelection(provider: "azure_openai", model: config.string(forKey: "azure_openai_deployment"))
         case "qwen":
             let saved = config.string(forKey: "qwen_polish_model")
             return PolishSelection(provider: "qwen", model: (saved?.isEmpty == false) ? saved! : "qwen3.6-flash")
@@ -211,7 +228,7 @@ public class AIPolisher {
     }
 
     private func configuredTermCorrections() -> [TermCorrection] {
-        guard let data = try? Data(contentsOf: VoicePolishConfig.shared.configFileURL),
+        guard let data = try? Data(contentsOf: config.configFileURL),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let items = json["term_corrections"] as? [[String: Any]] else {
             return []
@@ -233,7 +250,7 @@ public class AIPolisher {
     }
 
     private func configuredPersonalVocabulary() -> [String] {
-        guard let data = try? Data(contentsOf: VoicePolishConfig.shared.configFileURL),
+        guard let data = try? Data(contentsOf: config.configFileURL),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return []
         }
@@ -297,10 +314,10 @@ public class AIPolisher {
         // 基线对齐（owner 2026-07-03 实测定）：润色提示词严格回到线上 2.5.1 的组成。
         // 实测发现叠加"保留/不要改"类条款会让模型整体变怂（废话不删、语序不理、口误不修），
         // 所以词库段和画像段都默认不注入，之后一次只开一个、用真实用例验证再放行。
-        if VoicePolishConfig.shared.bool(forKey: "polish_vocab_injection_enabled", defaultValue: false) {
+        if config.bool(forKey: "polish_vocab_injection_enabled", defaultValue: false) {
             prompt += personalVocabularyPrompt()
         }
-        if VoicePolishConfig.shared.bool(forKey: "style_profile_injection_enabled", defaultValue: false),
+        if config.bool(forKey: "style_profile_injection_enabled", defaultValue: false),
            let styleSection = StyleProfileStore.promptSection(forAppName: polishLogAppNameProvider?()) {
             prompt += "\n\n" + styleSection
         }
@@ -345,7 +362,7 @@ public class AIPolisher {
     }
 
     public func isPolishEnabled() -> Bool {
-        !Self.isPolishDisabled(provider: VoicePolishConfig.shared.string(forKey: "polish_provider"))
+        !Self.isPolishDisabled(provider: config.string(forKey: "polish_provider"))
     }
 
     /// 用户要求本次用某种语言输出时附在待整理文本后面的标记；system prompt 里的「目标语言」一节解释它。
@@ -422,7 +439,6 @@ public class AIPolisher {
     }
 
     private func polishProvider() -> (name: String, url: URL, model: String, apiKey: String)? {
-        let config = VoicePolishConfig.shared
         let provider = config.string(forKey: "polish_provider") ?? "qwen"
 
         switch provider {
@@ -449,17 +465,25 @@ public class AIPolisher {
     }
 
     /// outputLanguage：用户用语音口令要求的目标语言（nil = 照常保留原语言）
-    public func polishCloudASROutput(text: String, outputLanguage: OutputLanguage? = nil, completion: @escaping (Result<String, Error>) -> Void) {
+    public func polishCloudASROutput(text: String, outputLanguage: OutputLanguage? = nil, onUsage: ((TokenUsage) -> Void)? = nil, completion: @escaping (Result<String, Error>) -> Void) {
+        if usesAzure {
+            let messages = [["role": "system", "content": composedPolishSystemPrompt(outputLanguage: outputLanguage)],
+                            ["role": "user", "content": Self.makeCloudASRPolishUserPrompt(for: text, outputLanguage: outputLanguage)]]
+            azureGenerator.generate(task: outputLanguage == nil ? .polish : .translation, messages: messages, onPartial: nil) { result in
+                completion(result.map { output in onUsage?(output.usage); return output.text })
+            }
+            return
+        }
         // 会员选了「优先走会员服务」：填了自己的 Key 也走会员通道（用户没选「不优化」时）
         if HostedRoute.current(ownKeyConfigured: polishProvider() != nil) == .member,
-           !Self.isPolishDisabled(provider: VoicePolishConfig.shared.string(forKey: "polish_provider")) {
+           !Self.isPolishDisabled(provider: config.string(forKey: "polish_provider")) {
             polishHosted(route: .member, text: text, outputLanguage: outputLanguage, completion: completion)
             return
         }
         guard let provider = polishProvider() else {
             // 没配自己的 key：试用用户走服务器代理润色（千问，owner 出 API 费）。
             // 用户主动选了"不优化"(none) 则尊重；已激活(买断)用户绝不走试用。
-            let providerSetting = VoicePolishConfig.shared.string(forKey: "polish_provider")
+            let providerSetting = config.string(forKey: "polish_provider")
             let hostedRoute = HostedRoute.current(ownKeyConfigured: false)
             if !Self.isPolishDisabled(provider: providerSetting) && hostedRoute != .none {
                 polishHosted(route: hostedRoute, text: text, outputLanguage: outputLanguage, completion: completion)
@@ -501,7 +525,8 @@ public class AIPolisher {
 
         let finish: (Result<(String, Int, Int), Error>) -> Void = { result in
             switch result {
-            case .success(let (content, _, _)):
+            case .success(let (content, input, output)):
+                onUsage?(TokenUsage(input: input, output: output))
                 // 自带 key（直连）润色成功 → 累计用量，等握手上报（仅数字、不含内容）；代理润色由服务器记账。
                 if !content.isEmpty { TrialManager.shared.recordSelfKeyUsage(chars: content.count) }
                 completion(.success(content))
@@ -608,7 +633,7 @@ public class AIPolisher {
             return
         }
 
-        URLSession.shared.dataTask(with: request) { data, response, error in
+        session.dataTask(with: request) { data, response, error in
             if let error = error {
                 completion(.failure(error))
                 return
@@ -650,7 +675,7 @@ public class AIPolisher {
     private func getAPIKey() -> String? {
         // 统一走 VoicePolishConfig：secret 路由到 Keychain（env 命中后经 saveSecret 持久化）。
         // 旧版遗留的 Keychain item 由 reconcileSecrets / migrateLegacyArkKeychainItem 迁移，此处不再回写明文。
-        VoicePolishConfig.shared.string(forKey: "ark_api_key", envKey: "ARK_API_KEY", persistEnvValue: true)
+        config.string(forKey: "ark_api_key", envKey: "ARK_API_KEY", persistEnvValue: true)
     }
 
     // MARK: - 语音问答（长按问 AI）
@@ -692,6 +717,7 @@ public class AIPolisher {
     public func answer(question: String,
                        history: [(question: String, answer: String)] = [],
                        onPartial: ((String) -> Void)? = nil,
+                       onUsage: ((TokenUsage) -> Void)? = nil,
                        completion: @escaping (Result<String, Error>) -> Void) {
         var messages: [[String: Any]] = [["role": "system", "content": Self.askSystemPrompt + "\n" + Self.askTimeLine()]]
         for turn in history.suffix(6) {
@@ -700,11 +726,17 @@ public class AIPolisher {
         }
         messages.append(["role": "user", "content": question])
 
+        if usesAzure {
+            azureGenerator.generate(task: .answer, messages: messages.compactMap { $0 as? [String: String] }, onPartial: onPartial) { result in
+                completion(result.map { output in onUsage?(output.usage); return output.text })
+            }
+            return
+        }
         // 会员优先走会员：有自己的 Key 也走托管问答（与润色同一条规则）
         let ownProvider = polishProvider()
         let preferHosted = ownProvider != nil && HostedRoute.current(ownKeyConfigured: true) == .member
         guard let provider = ownProvider, !preferHosted else {
-            let providerSetting = VoicePolishConfig.shared.string(forKey: "polish_provider")
+            let providerSetting = config.string(forKey: "polish_provider")
             let hostedRoute = HostedRoute.current(ownKeyConfigured: ownProvider != nil)
             if !Self.isPolishDisabled(provider: providerSetting) && hostedRoute != .none {
                 // 托管问答（试用/会员）一律 qwen3.7-plus，与 owner 自用一致（Ray 2026-09-12）；联网与强制搜索由服务器放行
@@ -791,7 +823,7 @@ public class AIPolisher {
         request.timeoutInterval = 90
         do { request.httpBody = try JSONSerialization.data(withJSONObject: body) } catch { completion(.failure(error)); return }
         let reader = SSEReader(onPartial: onPartial, completion: completion)
-        let session = URLSession(configuration: .default, delegate: reader, delegateQueue: nil)
+        let session = URLSession(configuration: self.session.configuration, delegate: reader, delegateQueue: nil)
         reader.session = session
         session.dataTask(with: request).resume()
     }
@@ -873,8 +905,8 @@ public class AIPolisher {
     }
 
     /// 问 AI 的一轮问答写进历史（问题存 asr、回答存 output），同一话题共用 thread
-    public func writeAskLog(question: String, answer: String, thread: String, durationMs: Int) {
-        let entry = makePolishLogEntry(asr: question, output: answer, durationMs: durationMs, inputTokens: 0, outputTokens: 0,
+    public func writeAskLog(question: String, answer: String, thread: String, durationMs: Int, usage: TokenUsage = TokenUsage()) {
+        let entry = makePolishLogEntry(asr: question, output: answer, durationMs: durationMs, inputTokens: usage.input, outputTokens: usage.output,
                                        id: UUID().uuidString, audioFile: nil, kind: "ask", thread: thread)
         appendToPendingLog(entry)
     }

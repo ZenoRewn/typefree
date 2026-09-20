@@ -1,5 +1,7 @@
 # Typefree
 
+本地 Azure 接入版本 · Author: Zeno Ren。支持 Azure GPT 整理／翻译／问答、GPT 文件转写、Speech Fast 和 MAI-Transcribe-2。配置、验证和对照评测见 [Azure 使用指南](docs/AZURE.md)。上游自动更新在本自用构建中停用。
+
 **macOS 上的 AI 语音输入法：按住快捷键说话，松手后文字已经整理好、贴进了光标处。**
 
 [官网 typefree.app](https://typefree.app) · [下载 DMG](https://github.com/kdsz001/typefree/releases/latest/download/Typefree.dmg) · [API Key 配置教程](https://typefree.app/setup-guide.html) · [会员](https://typefree.app/#pricing)

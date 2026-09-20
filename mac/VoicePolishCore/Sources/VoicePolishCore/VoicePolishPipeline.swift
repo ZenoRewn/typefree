@@ -46,8 +46,8 @@ public final class VoicePolishPipeline {
     // MARK: - 主入口
 
     /// 处理录音样本，完成后通过 onStateChange 回调
-    public func process(samples: [Float], mode: ProcessingMode) {
-        let pipelineStart = Date()
+    public func process(samples: [Float], mode: ProcessingMode, processingStartedAt: Date? = nil) {
+        let pipelineStart = processingStartedAt ?? Date()
 
         guard !samples.isEmpty else {
             log("No audio samples!")
@@ -64,8 +64,8 @@ public final class VoicePolishPipeline {
 
     /// 边录边发专用入口：识别已由外部（StreamingTranscriptionSession）完成，
     /// 这里只做后半段——润色 → 术语纠正 → 回灌 UI → 存音频/写日志，与 cloudOnly 路径完全一致。
-    public func processTranscribedText(_ rawText: String, samples: [Float], mode: ProcessingMode) {
-        let pipelineStart = Date()
+    public func processTranscribedText(_ rawText: String, samples: [Float], mode: ProcessingMode, processingStartedAt: Date? = nil) {
+        let pipelineStart = processingStartedAt ?? Date()
         let entryID = UUID().uuidString
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -75,6 +75,13 @@ public final class VoicePolishPipeline {
         }
         log("Streaming transcription done, chars=\(trimmed.count), entering polish")
         handleCloudOnlyText(rawText, mode: mode, pipelineStart: pipelineStart, samples: samples, entryID: entryID)
+    }
+
+    /// Azure adapters have already exhausted their bounded retry. Do not re-upload
+    /// the entire recording after an authentication/rate-limit/tail failure.
+    public func processTranscriptionFailure(_ error: Error, samples: [Float], processingStartedAt: Date) {
+        handleCloudFailure(error, samples: samples, version: cloudTranscriber.currentVersion(), triedVersions: [],
+                           inPlaceRetried: true, mode: .cloudOnly, pipelineStart: processingStartedAt, entryID: UUID().uuidString)
     }
 
     // MARK: - 识别
@@ -167,12 +174,13 @@ public final class VoicePolishPipeline {
         }
 
         // 其它失败：如实报错，不自动切换识别版本。
-        let message = asrError?.errorDescription ?? "云端识别失败"
+        let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         // 较长录音（≥20s）失败：把音频留进历史（标记可「重新转写」），避免用户白录，并在提示里说明。
         let audioSeconds = Double(samples.count) / 16000.0
-        if audioSeconds >= 20 {
-            preserveFailedAttempt(samples: samples, entryID: entryID, pipelineStart: pipelineStart)
-            onStateChange?(.error(message: "\(message)。这段录音已存到历史，可「重新转写」重试。"))
+        if audioSeconds >= 20 || version.provider == .azure || error is IncompleteTranscriptionError {
+            preserveFailedAttempt(samples: samples, entryID: entryID, pipelineStart: pipelineStart) { saved in
+                self.onStateChange?(.error(message: message + (saved ? "。录音已存到历史，可重新转写。" : "")))
+            }
         } else {
             onStateChange?(.error(message: message))
         }
@@ -218,14 +226,15 @@ public final class VoicePolishPipeline {
         }
         onStateChange?(.polishing(message: "→ \(target.tag)"))
         let polishStart = Date()
-        aiPolisher.polishCloudASROutput(text: text, outputLanguage: target) { [weak self] result in
+        var usage = TokenUsage()
+        aiPolisher.polishCloudASROutput(text: text, outputLanguage: target, onUsage: { usage = $0 }) { [weak self] result in
             guard let self = self else { return }
             let polishTime = Date().timeIntervalSince(polishStart)
             switch result {
             case .success(let polished) where !polished.isEmpty:
                 self.log("Output in \(target.id) done in \(String(format: "%.1f", polishTime))s, chars=\(polished.count)")
                 self.onOutputLanguageApplied?(target, command)
-                self.finishProcessing(with: polished, rawASR: rawASR, pipelineStart: pipelineStart, samples: samples, entryID: entryID)
+                self.finishProcessing(with: polished, rawASR: rawASR, pipelineStart: pipelineStart, samples: samples, entryID: entryID, usage: usage)
             case .success:
                 self.finishProcessing(with: text, rawASR: rawASR, pipelineStart: pipelineStart, samples: samples, entryID: entryID)
             case .failure(let err):
@@ -269,14 +278,15 @@ public final class VoicePolishPipeline {
         log("Cloud-only long text (\(charCount) chars), polishing")
         onStateChange?(.polishing(message: mode.polishOverlayMessage))
         let polishStart = Date()
-        aiPolisher.polishCloudASROutput(text: rawText) { [weak self] result in
+        var usage = TokenUsage()
+        aiPolisher.polishCloudASROutput(text: rawText, onUsage: { usage = $0 }) { [weak self] result in
             guard let self = self else { return }
             let polishTime = Date().timeIntervalSince(polishStart)
             switch result {
             case .success(let polished):
                 let finalText = polished.isEmpty ? rawText : polished
                 self.log("Cloud ASR polish done in \(String(format: "%.1f", polishTime))s, output chars=\(finalText.count)")
-                self.finishProcessing(with: finalText, rawASR: rawText, pipelineStart: pipelineStart, samples: samples, entryID: entryID)
+                self.finishProcessing(with: finalText, rawASR: rawText, pipelineStart: pipelineStart, samples: samples, entryID: entryID, usage: usage)
             case .failure(let err):
                 self.log("Cloud ASR polish failed in \(String(format: "%.1f", polishTime))s: \(err), fallback to raw")
                 // 润色失败：文字照常输出（不丢用户的话），但提醒一次"没润色 + 原因"。
@@ -314,7 +324,7 @@ public final class VoicePolishPipeline {
 
     // MARK: - 完成处理
 
-    private func finishProcessing(with finalText: String?, rawASR: String? = nil, pipelineStart: Date, samples: [Float], entryID: String) {
+    private func finishProcessing(with finalText: String?, rawASR: String? = nil, pipelineStart: Date, samples: [Float], entryID: String, usage: TokenUsage = TokenUsage()) {
         guard let finalText = finalText, !finalText.isEmpty else {
             log(String(format: "Pipeline took %.0f ms, no output", Date().timeIntervalSince(pipelineStart) * 1000))
             onStateChange?(.empty)
@@ -342,6 +352,8 @@ public final class VoicePolishPipeline {
                 asr: savedASR,
                 output: correctedText,
                 durationMs: durationMs,
+                inputTokens: usage.input,
+                outputTokens: usage.output,
                 id: entryID,
                 audioFile: audioFile
             )
@@ -350,12 +362,12 @@ public final class VoicePolishPipeline {
 
     /// 较长录音识别失败时，把音频留进历史并标记为可重试，避免用户白录。
     /// 依赖 audioSaver（macOS 有、iOS 为 nil）；编码失败 / 关闭保留 则不留。
-    private func preserveFailedAttempt(samples: [Float], entryID: String, pipelineStart: Date) {
-        guard let saver = audioSaver else { return }
+    private func preserveFailedAttempt(samples: [Float], entryID: String, pipelineStart: Date, completion: @escaping (Bool) -> Void = { _ in }) {
+        guard let saver = audioSaver else { completion(false); return }
         let durationMs = Int(Date().timeIntervalSince(pipelineStart) * 1000)
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            guard let self = self else { return }
-            guard let audioFile = saver(samples, entryID) else { return }
+            guard let self = self else { completion(false); return }
+            guard let audioFile = saver(samples, entryID) else { completion(false); return }
             self.aiPolisher.writePolishLog(
                 asr: "",
                 output: "（这段录音识别失败，点右侧「···」→「重试」可重新识别）",
@@ -364,6 +376,7 @@ public final class VoicePolishPipeline {
                 audioFile: audioFile
             )
             self.log("Preserved failed long recording to history (\(audioFile)) for retry")
+            completion(true)
         }
     }
 

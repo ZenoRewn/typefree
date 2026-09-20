@@ -1,0 +1,487 @@
+{
+  "author": "Zeno Ren",
+  "instructions": "Author: Zeno Ren. Record each reference with your own voice as ID.wav, 16 kHz mono. Manually correct reference text to match the actual recording. For the pause group, pause between Azure and OpenAI, and before the final sentence. For noise examples, vary only the recording condition. Do not treat these unrecorded scripts as measured evidence.",
+  "cases": [
+    {
+      "id": "case-01",
+      "group": "技术术语",
+      "reference": "把这个应用部署到 Azure Kubernetes Service，暂时不要启用 autoscaling。",
+      "terms": [
+        "Azure Kubernetes Service",
+        "autoscaling"
+      ]
+    },
+    {
+      "id": "case-02",
+      "group": "技术术语",
+      "reference": "这个 endpoint 使用 Azure OpenAI，deployment name 叫 my-polisher。",
+      "terms": [
+        "endpoint",
+        "Azure OpenAI",
+        "deployment name",
+        "my-polisher"
+      ]
+    },
+    {
+      "id": "case-03",
+      "group": "技术术语",
+      "reference": "请检查 managed identity 和 Cognitive Services OpenAI User 的权限。",
+      "terms": [
+        "managed identity",
+        "Cognitive Services OpenAI User"
+      ]
+    },
+    {
+      "id": "case-04",
+      "group": "技术术语",
+      "reference": "Storage Account 的 private endpoint 已经创建，但 DNS 还没配置好。",
+      "terms": [
+        "Storage Account",
+        "private endpoint",
+        "DNS"
+      ]
+    },
+    {
+      "id": "case-05",
+      "group": "技术术语",
+      "reference": "把 PostgreSQL 的连接超时设置成三十秒，不要修改 MySQL。",
+      "terms": [
+        "PostgreSQL",
+        "MySQL"
+      ]
+    },
+    {
+      "id": "case-06",
+      "group": "技术术语",
+      "reference": "这个 pull request 只修改 Swift Package，不调整 AppKit 的录音逻辑。",
+      "terms": [
+        "pull request",
+        "Swift Package",
+        "AppKit"
+      ]
+    },
+    {
+      "id": "case-07",
+      "group": "英文整句",
+      "reference": "Please keep the original wording and do not translate this sentence.",
+      "terms": [
+        "original wording"
+      ]
+    },
+    {
+      "id": "case-08",
+      "group": "英文整句",
+      "reference": "We need to verify the deployment name before retrying the request.",
+      "terms": [
+        "deployment name"
+      ]
+    },
+    {
+      "id": "case-09",
+      "group": "英文整句",
+      "reference": "The service is available, but the subscription has no remaining quota.",
+      "terms": [
+        "subscription",
+        "quota"
+      ]
+    },
+    {
+      "id": "case-10",
+      "group": "英文整句",
+      "reference": "Use Azure OpenAI today. Review the results tomorrow.",
+      "terms": [
+        "Azure OpenAI"
+      ]
+    },
+    {
+      "id": "case-11",
+      "group": "英文整句",
+      "reference": "This is not a production rollout. It is a small internal test.",
+      "terms": [
+        "production rollout",
+        "internal test"
+      ]
+    },
+    {
+      "id": "case-12",
+      "group": "英文整句",
+      "reference": "Could you preserve the English product names in the final transcript?",
+      "terms": [
+        "English",
+        "transcript"
+      ]
+    },
+    {
+      "id": "case-13",
+      "group": "句内混说",
+      "reference": "我刚参加了一个 design review，大家觉得这个 trade-off 可以接受。",
+      "terms": [
+        "design review",
+        "trade-off"
+      ]
+    },
+    {
+      "id": "case-14",
+      "group": "句内混说",
+      "reference": "今天先做 baseline，明天再 compare latency 和 accuracy。",
+      "terms": [
+        "baseline",
+        "compare latency",
+        "accuracy"
+      ]
+    },
+    {
+      "id": "case-15",
+      "group": "句内混说",
+      "reference": "这个 fix looks good，但是还需要跑 regression tests。",
+      "terms": [
+        "fix looks good",
+        "regression tests"
+      ]
+    },
+    {
+      "id": "case-16",
+      "group": "句内混说",
+      "reference": "I think 这个方案比较简单，because we can reuse the existing pipeline。",
+      "terms": [
+        "I think",
+        "because we can reuse the existing pipeline"
+      ]
+    },
+    {
+      "id": "case-17",
+      "group": "句内混说",
+      "reference": "请保留 Typefree、OpenAI 和 Microsoft Foundry 这几个名称。",
+      "terms": [
+        "Typefree",
+        "OpenAI",
+        "Microsoft Foundry"
+      ]
+    },
+    {
+      "id": "case-18",
+      "group": "句内混说",
+      "reference": "先检查 API Key，再看 request ID，最后确认 region。",
+      "terms": [
+        "API Key",
+        "request ID",
+        "region"
+      ]
+    },
+    {
+      "id": "case-19",
+      "group": "数字日期",
+      "reference": "预算是 1250.50 美元，不是 12500 美元。",
+      "terms": [
+        "1250.50",
+        "12500"
+      ]
+    },
+    {
+      "id": "case-20",
+      "group": "数字日期",
+      "reference": "会议在 2026 年 9 月 25 日下午 3 点 30 分开始。",
+      "terms": [
+        "2026",
+        "25",
+        "30"
+      ]
+    },
+    {
+      "id": "case-21",
+      "group": "数字日期",
+      "reference": "请使用版本 3.0.5，不要升级到 4.0。",
+      "terms": [
+        "3.0.5",
+        "4.0"
+      ]
+    },
+    {
+      "id": "case-22",
+      "group": "数字日期",
+      "reference": "这个请求返回 HTTP 429，而不是 HTTP 401。",
+      "terms": [
+        "HTTP",
+        "429",
+        "401"
+      ]
+    },
+    {
+      "id": "case-23",
+      "group": "数字日期",
+      "reference": "总共 16 个节点，每个节点有 8 个 vCPU。",
+      "terms": [
+        "16",
+        "8",
+        "vCPU"
+      ]
+    },
+    {
+      "id": "case-24",
+      "group": "数字日期",
+      "reference": "音频是 16000 Hz 单声道，文件大小大约 25 MB。",
+      "terms": [
+        "16000",
+        "Hz",
+        "25",
+        "MB"
+      ]
+    },
+    {
+      "id": "case-25",
+      "group": "否定与约束",
+      "reference": "不要删除历史记录，也不要清空钥匙串。",
+      "terms": []
+    },
+    {
+      "id": "case-26",
+      "group": "否定与约束",
+      "reference": "这个功能并不是默认开启，只有选中 Azure 后才使用。",
+      "terms": [
+        "Azure"
+      ]
+    },
+    {
+      "id": "case-27",
+      "group": "否定与约束",
+      "reference": "我没有授权发布，只需要在本机验证。",
+      "terms": []
+    },
+    {
+      "id": "case-28",
+      "group": "否定与约束",
+      "reference": "失败时不要换供应商，保留原始录音供我重试。",
+      "terms": []
+    },
+    {
+      "id": "case-29",
+      "group": "否定与约束",
+      "reference": "这个结果不代表生产环境已经验证完成。",
+      "terms": []
+    },
+    {
+      "id": "case-30",
+      "group": "否定与约束",
+      "reference": "这段话不要翻译成英文，请保留原来的中英文混说。",
+      "terms": []
+    },
+    {
+      "id": "case-31",
+      "group": "口头纠正",
+      "reference": "把额度改成五百，不对，改成三百。",
+      "terms": []
+    },
+    {
+      "id": "case-32",
+      "group": "口头纠正",
+      "reference": "嗯，那个，今天先跑测试，测试通过以后再打包。",
+      "terms": []
+    },
+    {
+      "id": "case-33",
+      "group": "口头纠正",
+      "reference": "我们周四开会，啊不是，是周五开会。",
+      "terms": []
+    },
+    {
+      "id": "case-34",
+      "group": "口头纠正",
+      "reference": "这个配置，这个配置我已经保存了，但是还没有部署。",
+      "terms": []
+    },
+    {
+      "id": "case-35",
+      "group": "口头纠正",
+      "reference": "先用 GPT-4.1-mini，等一下，也测试一下 GPT-5.4-mini。",
+      "terms": [
+        "GPT-4.1-mini",
+        "GPT-5.4-mini"
+      ]
+    },
+    {
+      "id": "case-36",
+      "group": "口头纠正",
+      "reference": "不是删除文件，是把这个文件移动到 backup 目录。",
+      "terms": [
+        "backup"
+      ]
+    },
+    {
+      "id": "case-37",
+      "group": "输出语言口令",
+      "reference": "今天的测试已经完成，用英文。",
+      "terms": []
+    },
+    {
+      "id": "case-38",
+      "group": "输出语言口令",
+      "reference": "用英文，明天下午安排一次技术讨论。",
+      "terms": []
+    },
+    {
+      "id": "case-39",
+      "group": "输出语言口令",
+      "reference": "这个接口需要重新测试，翻译成日文。",
+      "terms": []
+    },
+    {
+      "id": "case-40",
+      "group": "输出语言口令",
+      "reference": "这段说明只给团队内部使用，用中文。",
+      "terms": []
+    },
+    {
+      "id": "case-41",
+      "group": "输出语言口令",
+      "reference": "We finished the review, in English.",
+      "terms": [
+        "review"
+      ]
+    },
+    {
+      "id": "case-42",
+      "group": "输出语言口令",
+      "reference": "用英文写信的人越来越多。",
+      "terms": []
+    },
+    {
+      "id": "case-43",
+      "group": "停顿与边界",
+      "reference": "Please use Azure OpenAI for this test.",
+      "terms": [
+        "Azure OpenAI"
+      ]
+    },
+    {
+      "id": "case-44",
+      "group": "停顿与边界",
+      "reference": "The result is correct. The last sentence must be included.",
+      "terms": [
+        "last sentence"
+      ]
+    },
+    {
+      "id": "case-45",
+      "group": "停顿与边界",
+      "reference": "第一部分检查录音，第二部分检查转写，最后一部分检查文本投递。",
+      "terms": []
+    },
+    {
+      "id": "case-46",
+      "group": "停顿与边界",
+      "reference": "Please keep these two words separate: Azure OpenAI.",
+      "terms": [
+        "Azure OpenAI"
+      ]
+    },
+    {
+      "id": "case-47",
+      "group": "停顿与边界",
+      "reference": "我先说中文。Now I am speaking English. 最后切回中文。",
+      "terms": [
+        "Now I am speaking English"
+      ]
+    },
+    {
+      "id": "case-48",
+      "group": "停顿与边界",
+      "reference": "这是最后一句，不能把末尾的内容丢掉。",
+      "terms": []
+    },
+    {
+      "id": "case-49",
+      "group": "噪声与轻声",
+      "reference": "请在风扇噪声下测试 Azure Speech 的识别效果。",
+      "terms": [
+        "Azure Speech"
+      ]
+    },
+    {
+      "id": "case-50",
+      "group": "噪声与轻声",
+      "reference": "我现在离麦克风比较远，但是仍然在正常说话。",
+      "terms": []
+    },
+    {
+      "id": "case-51",
+      "group": "噪声与轻声",
+      "reference": "背景有人说话，请只记录我这句话。",
+      "terms": []
+    },
+    {
+      "id": "case-52",
+      "group": "噪声与轻声",
+      "reference": "Please check the microphone input level before recording.",
+      "terms": [
+        "microphone"
+      ]
+    },
+    {
+      "id": "case-53",
+      "group": "噪声与轻声",
+      "reference": "这个服务的 quota 已经用完了，请不要继续重试。",
+      "terms": [
+        "quota"
+      ]
+    },
+    {
+      "id": "case-54",
+      "group": "噪声与轻声",
+      "reference": "测试开始，安静停顿之后继续说完最后一句。",
+      "terms": []
+    },
+    {
+      "id": "case-55",
+      "group": "长段落",
+      "reference": "今天我们比较三条链路。第一条保留原来的语音识别，只替换 Azure GPT 文本整理。第二条使用 GPT 文件转写，再交给同一个文本模型。第三条使用 MAI-Transcribe-2，同样保留文本模型。每次只改一个变量。",
+      "terms": [
+        "Azure GPT",
+        "MAI-Transcribe-2"
+      ]
+    },
+    {
+      "id": "case-56",
+      "group": "长段落",
+      "reference": "这次测试先关注准确率，尤其是人名、技术术语、数字和否定词。然后记录松手到结果出现的时间，分别看中位数和百分之九十五分位。最后再比较失败率和实际用量，不能只看某一次请求很快。",
+      "terms": []
+    },
+    {
+      "id": "case-57",
+      "group": "长段落",
+      "reference": "The first request succeeded, but the second request was rate limited. We should respect Retry-After and retry the same deployment once. If the retry fails, show the actual error and preserve the recording. Do not silently switch providers.",
+      "terms": [
+        "Retry-After",
+        "deployment"
+      ]
+    },
+    {
+      "id": "case-58",
+      "group": "长段落",
+      "reference": "关于数据保存，API Key 应该只放在本机钥匙串。历史记录沿用原来的加密方式。评测报告需要标明哪些是实际测量，哪些只是估算。没有执行的测试不能写成通过。",
+      "terms": [
+        "API Key"
+      ]
+    },
+    {
+      "id": "case-59",
+      "group": "长段落",
+      "reference": "我先介绍 background，然后解释 implementation。这个应用使用 Swift 和 AppKit，核心库叫 VoicePolishCore。我们会保留已有的录音、词库和文本投递，只增加 Azure provider adapters。",
+      "terms": [
+        "background",
+        "implementation",
+        "Swift",
+        "AppKit",
+        "VoicePolishCore",
+        "Azure provider adapters"
+      ]
+    },
+    {
+      "id": "case-60",
+      "group": "长段落",
+      "reference": "录音过程中我会停顿几次。第一句说完了。现在开始第二句，注意 English words 之间的空格。接下来是第三句，如果最后一段请求失败，不能把前面的部分结果当成全文。最后一句测试结束。",
+      "terms": [
+        "English words"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,96 @@
+# Azure 自用版
+
+Author: Zeno Ren
+
+本版保留 Typefree 的录音、词库、加密历史和文本投递，增加 Mac 直连 Azure 的文本处理与文件转写。没有部署服务器，也没有内置凭据。代码基线：v3.0.5 / `4182bfe`。
+
+## 配置与使用
+
+打开 **设置 → 模型**。上方分别选择语音识别和语音优化服务，下方 **Azure 连接** 填写对应资源。字段失去焦点时自动保存；Key 写入 macOS 钥匙串，其他设置写入原有配置文件。
+
+推荐先保持原来的识别服务，将语音优化切到 **Azure GPT**，验证整理、翻译和问答后，再把识别切到 **Azure → GPT 文件转写** 或 **MAI-Transcribe-2**。
+
+| 字段 | 填写内容 |
+| --- | --- |
+| OpenAI 资源地址 | `https://资源名.openai.azure.com` 或 `https://资源名.services.ai.azure.com`；也接受末尾带 `/openai/v1/` 的地址 |
+| OpenAI API Key | 与上述资源匹配的 Key；不要填写在 URL 中 |
+| 整理／翻译部署 | Azure 中实际的 deployment name，例如 `my-polisher`，不一定等于模型名称 |
+| 整理模型类型 | GPT-4.1 系列选普通模型；GPT-5 等推理模型选推理模型，以免发送不支持的采样参数 |
+| 问答部署 | 可选；留空沿用整理部署。问答模型类型也可独立选择 |
+| GPT 转写部署 | `gpt-transcribe`、`gpt-4o-transcribe` 或 `gpt-4o-mini-transcribe` 的部署名称；不用于 diarize 或 Realtime 模型 |
+| Speech 资源地址 | `https://资源名.cognitiveservices.azure.com`；不是 Azure Portal 页面，也不是 Foundry 项目 URL |
+| Speech API Key | 与 Speech 资源匹配的 Key |
+| 语言提示 | 中英混说建议留空自动识别；MAI 单语言示例 `zh`、`en`，普通 Speech 示例 `zh-CN`、`en-US` |
+| MAI 转写风格 | 初次比较用 `verbatim`；`clean` 会清理口头语，需单独评估 |
+
+GPT 文件转写与文本可以使用同一资源的不同部署。Speech Fast 与 MAI 共用 Speech 配置，但 MAI 需要支持该预览模型的区域。实际部署、配额和区域可用性以你的 Azure 资源为准。
+
+**测试连接会产生真实 API 调用**：识别发送短静音音频，文本和问答发送简短测试文本。测试通过只说明这条连接能处理测试请求，不代表实际语音质量已经验证。凭据保存失败时不会继续测试。
+
+## 首版行为
+
+- 文本整理和翻译保留现有提示词与语言口令规则；短句仍可能按原有规则直接输出。
+- Azure 问答支持流式显示和最近六轮对话；**不联网搜索**，面板会明确显示。更换为 Azure GPT 不会继承千问的搜索能力。
+- 明确选择 Azure 后始终直连所选资源，包括缺 Key、会员优先或服务失败时；不会自动回退到托管通道或其他供应商。
+- 文件转写使用 16 kHz 单声道 PCM WAV。GPT 单次文件最多 25 MB；超限会提示分段，不截断音频。
+- 边录边识别仍是按停顿提前提交文件片段；这不是 Azure Speech SDK／Realtime 的持续音频流。
+- Azure 分段并发默认 2，可通过非敏感配置 `azure_asr_max_concurrent` 调整为 1–5；1 会关闭并发分段。
+- HTTP 429、500、502、503、504 最多在同一地址重试一次，遵守 Retry-After，且受整个请求时间预算限制。401、403、404、网络中断和超时直接报告失败。
+- 流式文本必须收到正常结束事件；过滤、截断和中断不作为完整回答。整理失败仍按原有逻辑输出 ASR 原文并提示原因。
+- 英文分段保留词间空格。尾段失败不会静默返回前半段；尾段明确无语音时可合并上一段恢复一次，替换上一段结果以免重复。
+- 取消录音会取消在途 Azure 请求及等待中的重试，不会投递取消的结果。
+- 文本 token 用量写入现有加密历史；流式录音的处理时长从松手开始统计。旧历史仍可读取。
+- 自用构建停用 Sparkle 上游更新启动与安装入口，避免上游版本覆盖 Azure 改动。
+
+Key 配置名称为 `azure_openai_api_key` 和 `azure_speech_api_key`。启动时沿用原有 Keychain 迁移机制。开发进程也可读取 `AZURE_OPENAI_API_KEY`／`AZURE_SPEECH_API_KEY`，但从 Finder 启动的 App 通常不继承终端环境变量，推荐使用设置页。
+
+## 构建与离线验证
+
+```bash
+cd /path/to/typefree
+swift test --package-path mac/VoicePolishCore
+xcodebuild -project mac/VoicePolish.xcodeproj \
+  -scheme VoicePolish -configuration Debug \
+  -derivedDataPath /tmp/typefree-azure-build \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+```
+
+第二条命令用于编译验证，不等于完成签名、安装或实际录音验收。实际使用可按原有 `mac/build.sh` 流程使用自己的签名配置构建。不要替换原有配置目录或清空钥匙串。
+
+离线测试通过注入 URLSession 和 URLProtocol 模拟 Azure，覆盖协议格式、部署名称、SSE 拆包、UTF-8、错误响应、重试、取消、Key 保存迁移、分段拼接和尾段完整性。这些测试不证明 Azure 资源已开通。
+
+## 同一批录音对照
+
+[`../evaluation/corpus.json`](../evaluation/corpus.json) 包含 60 条朗读脚本及术语检查点，**尚未附带真实录音**。用自己的声音录制为 `case-01.wav` 至 `case-60.wav`，16 kHz、单声道；将 reference 校正为你实际说出的内容。数字、日期和缩写的合理转写形式需要人工核对。
+
+先 dry run，只检查文件，不读取 Key、不发网络请求、不生成结果目录：
+
+```bash
+swift run --package-path mac/VoicePolishCore AzureEvaluate \
+  mac/evaluation/corpus.json /absolute/path/to/audio \
+  /absolute/path/to/new-evaluation-run
+```
+
+在 App 中完成 Azure 配置后，显式加 `--run` 才调用服务。可使用 `--providers=current,azure_openai,azure_mai,azure_speech` 指定对照组；`current` 使用当前保存的 ASR 选择。每组都使用相同的 Azure 文本部署，工具不会改动 App 的供应商选择。每组每条录音会产生 ASR 和可能的文本处理费用。
+
+```bash
+swift run --package-path mac/VoicePolishCore AzureEvaluate \
+  mac/evaluation/corpus.json /absolute/path/to/audio \
+  /absolute/path/to/new-evaluation-run \
+  --providers=current,azure_openai,azure_mai,azure_speech --run
+```
+
+工具预先检查配置和音频格式。不存在的录音记作 `missing_audio`，不能算通过；已存在的结果目录不会覆盖。输出文件只允许当前用户读取：
+
+- `results.jsonl`：原始转写、整理结果、ASR／总处理耗时、成功 ASR 的请求次数、文本 token 和缺失术语。失败单独记录；费用未知时不填美元估算。
+- `summary.json`：成功、失败、缺失数量和成功样本的 P50／P95。
+
+`success` 仅代表调用成功，不代表语义验收通过。CER 仅比较中文字符，WER 仅比较英文词，均忽略其他字符；不代表完整语义正确率。该工具测量**文件 ASR + 文本处理**，不包含录音中提前上传、麦克风转换或光标投递，不能当作 App 的松手延迟。数字、否定词、意义保留、翻译口令和改写幅度需要人工及 App 验证。纯文件对照会对每条非空识别结果调用整理，避免短句跳过模型干扰比较。
+
+请勿把包含私人录音或转写内容的评测结果提交到仓库。
+
+## 后续范围
+
+Azure Speech 持续流、GPT Realtime、MAI-Thinking-1、联网搜索和回答朗读均未包含在首版。MAI-Thinking 使用独立 `/mai/v1` 接口，不能通过填写 GPT 部署名称来启用。应先用上述对照确认文件转写链路的收益，再决定后续投入。
+
+官方参考：[Azure OpenAI v1](https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle)、[MAI-Transcribe](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe)、[Speech Fast](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/fast-transcription-create)。

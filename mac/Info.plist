@@ -34,9 +34,13 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Typefree 需要麦克风权限来录制语音并转写为文字。</string>
 	<key>SUAutomaticallyUpdate</key>
-	<true/>
+	<false/>
 	<key>SUEnableAutomaticChecks</key>
-	<true/>
+	<false/>
+	<key>VPUpstreamUpdatesEnabled</key>
+	<false/>
+	<key>VPCustomBuildAuthor</key>
+	<string>Author: Zeno Ren</string>
 	<key>SUFeedURL</key>
 	<string>https://typefree.app/appcast.xml</string>
 	<key>SUPublicEDKey</key>
