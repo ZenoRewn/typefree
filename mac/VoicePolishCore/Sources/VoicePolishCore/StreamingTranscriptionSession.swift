@@ -34,10 +34,12 @@ public final class StreamingTranscriptionSession {
     var committedIndexForTest: Int { queue.sync { committedIndex } }
 
     private var committedIndex = 0        // 此前的音频都已识别、文字已入 texts
+    private var lastCommitStart = 0
     private var committedTexts: [String] = []
     private var committing = false        // 是否有一段在途
     private var lastEmptyCut = -1         // 上次提交返回空的切点（下次要越过它）
     private var finished = false
+    private var cancelled = false
     private var pendingFinish: (finalSamples: [Float], completion: (Result<String, Error>) -> Void)?
 
     public init(chunkTranscriber: @escaping ChunkTranscriber, tailTranscriber: @escaping TailTranscriber) {
@@ -53,6 +55,7 @@ public final class StreamingTranscriptionSession {
     /// 松手时调用，传入最终完整样本；识别尾巴并拼接，通过 completion 返回全文原始识别结果。
     public func finish(finalSamples: [Float], completion: @escaping (Result<String, Error>) -> Void) {
         queue.async {
+            guard !self.cancelled else { completion(.failure(URLError(.cancelled))); return }
             self.finished = true
             if self.committing {
                 // 有段在途：等它回来再收尾（见 handleCommitResult）
@@ -60,6 +63,15 @@ public final class StreamingTranscriptionSession {
                 return
             }
             self.runFinish(finalSamples: finalSamples, completion: completion)
+        }
+    }
+
+    public func cancel() {
+        queue.async {
+            self.cancelled = true
+            self.finished = true
+            self.pendingFinish?.completion(.failure(URLError(.cancelled)))
+            self.pendingFinish = nil
         }
     }
 
@@ -93,10 +105,12 @@ public final class StreamingTranscriptionSession {
     }
 
     private func handleCommitResult(cut: Int, result: Result<String, Error>) {
+        guard !cancelled else { return }
         committing = false
         switch result {
         case .success(let text) where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
             committedTexts.append(text)
+            lastCommitStart = committedIndex
             committedIndex = cut
             lastEmptyCut = -1
         default:
@@ -128,26 +142,48 @@ public final class StreamingTranscriptionSession {
 
         tailTranscriber(tail) { result in
             self.queue.async {
+                guard !self.cancelled else { completion(.failure(URLError(.cancelled))); return }
                 switch result {
                 case .success(let tailText):
                     completion(.success(Self.join(committed + [tailText])))
                 case .failure(let error):
-                    // 尾巴失败：若前面有已识别文字，别浪费，连同错误交给上层决定；
-                    // 这里保持简单——有已提交内容则返回它们（附带尾巴缺失），否则如实报错。
+                    // A quiet tail can be reported as noSpeech. Include the last
+                    // known spoken segment and replace that segment's text once,
+                    // rather than guessing the tail was silent or duplicating it.
+                    if case CloudASRTranscriber.TranscriptionError.noSpeech = error, !committed.isEmpty {
+                        self.recoverNoSpeechTail(finalSamples: finalSamples, committed: committed, completion: completion)
+                        return
+                    }
                     if committed.isEmpty {
                         completion(.failure(error))
                     } else {
-                        completion(.success(Self.join(committed)))
+                        completion(.failure(IncompleteTranscriptionError(
+                            partialResult: TranscriptionResult(text: Self.join(committed), completeness: .incomplete),
+                            underlying: error)))
                     }
                 }
             }
         }
     }
 
+    private func recoverNoSpeechTail(finalSamples: [Float], committed: [String], completion: @escaping (Result<String, Error>) -> Void) {
+        let merged = Array(finalSamples[min(lastCommitStart, finalSamples.count)...])
+        tailTranscriber(merged) { result in
+            self.queue.async {
+                guard !self.cancelled else { completion(.failure(URLError(.cancelled))); return }
+                if case .success(let text) = result, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    completion(.success(Self.join(Array(committed.dropLast()) + [text])))
+                } else {
+                    let error: Error
+                    if case .failure(let failure) = result { error = failure } else { error = CloudASRTranscriber.TranscriptionError.noSpeech }
+                    completion(.failure(IncompleteTranscriptionError(partialResult: TranscriptionResult(text: Self.join(committed), completeness: .incomplete), underlying: error)))
+                }
+            }
+        }
+    }
+
     static func join(_ parts: [String]) -> String {
-        parts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .joined()
+        TranscriptJoiner.join(parts)
     }
 
     private func log(_ msg: String) { debugLog?(msg) }

@@ -3,6 +3,18 @@ import XCTest
 
 final class ChunkedASRCoordinatorTests: XCTestCase {
 
+    func testEnglishChunksKeepWordBoundaries() {
+        let (samples, ranges) = fixture(chunks: 2)
+        let finished = expectation(description: "English chunks")
+        ChunkedASRCoordinator.run(samples: samples, ranges: ranges, maxConcurrent: 2, transcribeChunk: { index, _, done in
+            done(.success(index == 0 ? "use Azure" : "OpenAI today"))
+        }, completion: { result in
+            XCTAssertEqual(try? result.get(), "use Azure OpenAI today")
+            finished.fulfill()
+        })
+        wait(for: [finished], timeout: 2)
+    }
+
     /// n 段等长假音频 + 对应区间（内容无所谓，调度只看区间数）
     private func fixture(chunks n: Int) -> (samples: [Float], ranges: [Range<Int>]) {
         let samples = [Float](repeating: 0, count: n)
@@ -142,7 +154,7 @@ final class ChunkedASRCoordinatorTests: XCTestCase {
             }
         }, completion: { result in
             if case .success(let text) = result {
-                XCTAssertEqual(text, "012")
+                XCTAssertEqual(text, "0 1 2")
             } else {
                 XCTFail("should succeed after retry")
             }

@@ -3,6 +3,56 @@ import XCTest
 
 final class StreamingTranscriptionSessionTests: XCTestCase {
 
+    func testEnglishChunkBoundariesKeepWordSpaces() {
+        XCTAssertEqual(StreamingTranscriptionSession.join(["use Azure ", " OpenAI today"]), "use Azure OpenAI today")
+        XCTAssertEqual(StreamingTranscriptionSession.join(["Hello.", "World"]), "Hello. World")
+        XCTAssertEqual(StreamingTranscriptionSession.join(["中文", "输入"]), "中文输入")
+        XCTAssertEqual(StreamingTranscriptionSession.join(["使用 Azure", "OpenAI。", "继续"]), "使用 Azure OpenAI。继续")
+    }
+
+    func testTailFailureNeverReportsPartialTextAsSuccess() {
+        let session = StreamingTranscriptionSession(chunkTranscriber: { _, done in
+            done(.success("前半段"))
+        }, tailTranscriber: { _, done in
+            done(.failure(URLError(.timedOut)))
+        })
+        let samples = speechWithPauses(blocks: 3)
+        XCTAssertTrue(ingestOnce(session, samples))
+        let finished = expectation(description: "tail failure")
+        session.finish(finalSamples: samples) { result in
+            if case .success = result { XCTFail("Incomplete transcription must not be delivered as complete") }
+            finished.fulfill()
+        }
+        wait(for: [finished], timeout: 2)
+    }
+
+    func testNoSpeechTailIsRecoveredWithPreviousSegmentWithoutDuplication() {
+        var tails = 0
+        let session = StreamingTranscriptionSession(chunkTranscriber: { _, done in done(.success("previous")) }, tailTranscriber: { _, done in
+            tails += 1
+            done(tails == 1 ? .failure(CloudASRTranscriber.TranscriptionError.noSpeech) : .success("previous final words"))
+        })
+        let samples = speechWithPauses(blocks: 3)
+        XCTAssertTrue(ingestOnce(session, samples))
+        let finished = expectation(description: "merged tail recovery")
+        session.finish(finalSamples: samples) {
+            XCTAssertEqual(try? $0.get(), "previous final words")
+            finished.fulfill()
+        }
+        wait(for: [finished], timeout: 2)
+        XCTAssertEqual(tails, 2)
+    }
+
+    func testCancelledSessionDoesNotStartTailRequest() {
+        let session = StreamingTranscriptionSession(chunkTranscriber: { _, done in done(.success("test")) }, tailTranscriber: { _, _ in XCTFail("Cancelled") })
+        session.cancel()
+        let finished = expectation(description: "cancelled finish")
+        session.finish(finalSamples: [0.1]) {
+            if case .success = $0 { XCTFail() }; finished.fulfill()
+        }
+        wait(for: [finished], timeout: 2)
+    }
+
     private let sampleRate = 16000
     private var seed: UInt64 = 12345
 
@@ -66,7 +116,7 @@ final class StreamingTranscriptionSessionTests: XCTestCase {
             guard case .success(let text) = result else { return XCTFail("should succeed") }
             // 结果 = 若干个 "C" + "尾"，顺序正确
             XCTAssertTrue(text.hasSuffix("尾"))
-            XCTAssertEqual(text, String(repeating: "C", count: text.count - 1) + "尾")
+            XCTAssertEqual(text, Array(repeating: "C", count: commitCount).joined(separator: " ") + "尾")
             exp.fulfill()
         }
         wait(for: [exp], timeout: 3)
