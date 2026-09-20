@@ -112,7 +112,13 @@ final class SupportChatTests: XCTestCase {
         XCTAssertEqual(service.messages(inTicket: 2).first?.localImageFile, "img-12.jpg")
         // 重开服务：工单和消息都从本机缓存读回（落盘在后台队列，等文件写好）
         let deadline = Date().addingTimeInterval(2)
-        while Date() < deadline, SupportChatService(defaults: suite, storeDir: dir, apiBase: "x").tickets.count < 3 { usleep(20_000) }
+        // Tickets are queued before messages. Waiting only for tickets can read
+        // the cache between the two writes and falsely report zero messages.
+        while Date() < deadline {
+            let snapshot = SupportChatService(defaults: suite, storeDir: dir, apiBase: "x")
+            if snapshot.tickets.count == 3 && snapshot.messages.count == 5 { break }
+            usleep(20_000)
+        }
         let again = SupportChatService(defaults: suite, storeDir: dir, apiBase: "http://127.0.0.1:1")
         XCTAssertEqual(Set(again.tickets.map(\.id)), [1, 2, 3])
         XCTAssertEqual(again.messages.count, 5)
