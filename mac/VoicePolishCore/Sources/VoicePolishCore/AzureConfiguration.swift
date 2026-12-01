@@ -99,7 +99,12 @@ enum AzureConfiguration {
                     try AzureAuth.resolve(config, keyName: "azure_openai_api_key", label: "Azure OpenAI API Key", env: "AZURE_OPENAI_API_KEY"),
                     try required(config, "azure_openai_transcription_deployment", "Azure 语音转写部署名称"))
         }
-        return (try AzureEndpoint.url(config.string(forKey: "azure_speech_endpoint") ?? "", path: "/speechtotext/transcriptions:transcribe", apiVersion: "2025-10-15"),
-                try AzureAuth.resolve(config, keyName: "azure_speech_api_key", label: "Azure Speech API Key", env: "AZURE_SPEECH_API_KEY"), nil)
+        let url = try AzureEndpoint.url(config.string(forKey: "azure_speech_endpoint") ?? "", path: "/speechtotext/transcriptions:transcribe", apiVersion: "2025-10-15")
+        let auth = try AzureAuth.resolve(config, keyName: "azure_speech_api_key", label: "Azure Speech API Key", env: "AZURE_SPEECH_API_KEY")
+        // Regional hosts answer Entra tokens with an opaque 400; say what to change instead.
+        if case .bearer = auth, url.host?.hasSuffix(".api.cognitive.microsoft.com") == true {
+            throw AzureServiceError.configuration("Entra ID 认证需要 Speech 资源的自定义子域名地址（https://资源名.cognitiveservices.azure.com），区域通用地址不支持")
+        }
+        return (url, auth, nil)
     }
 }

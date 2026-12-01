@@ -546,6 +546,15 @@ final class AzureEntraAuthTests: XCTestCase {
         XCTAssertEqual(count, 1)
     }
 
+    func testRegionalSpeechEndpointIsRejectedUpFrontWithEntra() {
+        config.save(value: "https://southeastasia.api.cognitive.microsoft.com", forKey: "azure_speech_endpoint")
+        XCTAssertThrowsError(try AzureConfiguration.speech(config: config, kind: .mai)) {
+            XCTAssertTrue($0.localizedDescription.contains("自定义子域名"))
+        }
+        config.save(value: "api_key", forKey: "azure_auth_mode"); config.saveSecret("k", forKey: "azure_speech_api_key")
+        XCTAssertNoThrow(try AzureConfiguration.speech(config: config, kind: .mai))
+    }
+
     func testAPIKeyModeStillRequiresKey() {
         config.save(value: "api_key", forKey: "azure_auth_mode")
         XCTAssertThrowsError(try AzureTextConfiguration(config: config, task: .polish))
