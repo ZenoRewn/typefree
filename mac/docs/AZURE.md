@@ -57,6 +57,14 @@ Key 配置名称为 `azure_openai_api_key` 和 `azure_speech_api_key`。启动�
 - 令牌只缓存在内存中，过期前 5 分钟自动重新获取；App 不写入任何令牌文件。启用后可在资源上设置 `disableLocalAuth=true` 关闭 Key。
 - 环境变量引导：`TYPEFREE_AZURE_AUTH=azure_cli`（可选 `AZURE_TENANT_ID`），此时无需 `AZURE_OPENAI_API_KEY`／`AZURE_SPEECH_KEY`，但必须提供 `AZURE_SPEECH_ENDPOINT`。
 
+## Microsoft Entra ID 认证（App Registration 登录）
+
+适合没有安装 Azure CLI 的用户。认证方式选「App Registration 登录」，填写租户 ID 与 Client ID，点「登录 Microsoft」：App 复制登录码并打开 microsoft.com/devicelogin，完成登录（支持 MFA、条件访问）后自动生效。
+
+- App Registration 要求：支持的帐户类型按需选择；「身份验证 → 高级设置 → 允许公共客户端流」设为「是」；无需 client secret、无需 redirect URI。API 权限无需额外添加（使用 `https://cognitiveservices.azure.com/.default`，首次登录时用户或管理员同意）。
+- 实现：OAuth 2.0 设备代码流程，仅用 `URLSession`，不引入 MSAL。refresh token 只存钥匙串（`azure_entra_refresh_token`），access token 只在内存中，过期前 5 分钟用 refresh token 续期；refresh token 失效时自动清除并提示重新登录。
+- RBAC 与 endpoint 要求同上一节。
+
 ## 构建与离线验证
 
 ```bash

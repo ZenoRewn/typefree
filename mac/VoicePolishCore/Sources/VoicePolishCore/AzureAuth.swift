@@ -26,6 +26,13 @@ enum AzureAuth {
             let tenant = config.string(forKey: "azure_tenant_id")?.trimmingCharacters(in: .whitespacesAndNewlines)
             let normalized = tenant?.isEmpty == false ? tenant : nil
             return .bearer(AzureConfiguration.tokenProvider(normalized), tenant: normalized)
+        case "entra_device":
+            let tenant = config.string(forKey: "azure_tenant_id")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let client = config.string(forKey: "azure_client_id")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !tenant.isEmpty, !client.isEmpty else {
+                throw AzureServiceError.configuration("请填写租户 ID 和 App Registration 的 Client ID")
+            }
+            return .bearer(AzureConfiguration.deviceCodeProvider(config), tenant: tenant + "/" + client)
         case "api_key":
             return .apiKey(try AzureConfiguration.required(config, keyName, label, env: env))
         default:

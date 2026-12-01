@@ -1122,6 +1122,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     private var azureFields: [String: NSTextField] = [:]
     private var azureAskTestResult: NSTextField?
+    private weak var azureEntraStatus: NSTextField?
     private var bigASRAPIKeyField: NSSecureTextField?
     private var bailianKeyField: NSSecureTextField?
     private var asrVersionControl: VPSegmentedControl?
@@ -3339,7 +3340,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let data = (try? Data(contentsOf: config.configFileURL)) ?? Data()
         let metadata = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         let prefixes = scope.hasPrefix("asr") ? ["azure_", "bigasr_", "bailian_"]
-            : ["azure_openai_", "azure_auth_", "azure_tenant_", "polish_", "qwen_", "doubao_"]
+            : ["azure_openai_", "azure_auth_", "azure_tenant_", "azure_client_", "polish_", "qwen_", "doubao_"]
         var values = metadata.filter { key, _ in prefixes.contains(where: key.hasPrefix) }
             .mapValues { String(describing: $0) }
         let secrets = scope.hasPrefix("asr")
@@ -4099,9 +4100,26 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let description = label("上方选择 Azure 后生效。Key 仅存本机钥匙串；修改后自动保存。部署名称请填写 Azure 中实际创建的名称。", size: 12, weight: .regular, color: theme.text3)
         description.maximumNumberOfLines = 0
         add(description)
-        add(makeAzureChoiceRow("认证方式", key: "azure_auth_mode", choices: [("API Key", "api_key"), ("Microsoft Entra ID · 复用本机 az login", "azure_cli")], defaultValue: "api_key"))
-        let usesEntra = config.string(forKey: "azure_auth_mode") == "azure_cli"
-        if usesEntra {
+        add(makeAzureChoiceRow("认证方式", key: "azure_auth_mode", choices: [("API Key", "api_key"), ("Microsoft Entra ID · 复用本机 az login", "azure_cli"), ("Microsoft Entra ID · App Registration 登录", "entra_device")], defaultValue: "api_key"))
+        let authMode = config.string(forKey: "azure_auth_mode")
+        let usesEntra = authMode == "azure_cli" || authMode == "entra_device"
+        if authMode == "entra_device" {
+            add(makeAzureField("租户 ID", key: "azure_tenant_id", placeholder: "目录（租户）ID 或域名，例如 contoso.onmicrosoft.com"))
+            add(makeAzureField("Client ID", key: "azure_client_id", placeholder: "App Registration 的应用程序（客户端）ID"))
+            let row = NSStackView()
+            row.orientation = .horizontal; row.spacing = 10
+            let signedIn = EntraDeviceCodeTokenProvider.shared(config: config).isSignedIn
+            row.addArrangedSubview(VPButton(title: signedIn ? "重新登录" : "登录 Microsoft", style: .secondary, size: .regular, theme: theme, target: self, action: #selector(signInEntra(_:))))
+            if signedIn { row.addArrangedSubview(VPButton(title: "退出登录", style: .secondary, size: .regular, theme: theme, target: self, action: #selector(signOutEntra(_:)))) }
+            let status = label(signedIn ? "已登录" : "未登录", size: 12, weight: .regular, color: theme.text3)
+            status.maximumNumberOfLines = 0
+            azureEntraStatus = status
+            row.addArrangedSubview(status)
+            add(row)
+            let entraNote = label("App Registration 需在「身份验证」中开启「允许公共客户端流」。登录后刷新令牌仅存本机钥匙串。资源须使用自定义子域名地址，账号需有 Cognitive Services OpenAI User / Speech User 角色。", size: 11.5, weight: .regular, color: theme.text3)
+            entraNote.maximumNumberOfLines = 0
+            add(entraNote)
+        } else if usesEntra {
             add(makeAzureField("租户 ID（可选）", key: "azure_tenant_id", placeholder: "留空使用 az 当前默认租户"))
             let entraNote = label("需先在终端执行 az login。资源须使用自定义子域名地址，且登录账号需有 Cognitive Services OpenAI User / Speech User 角色。令牌仅缓存在内存中。", size: 11.5, weight: .regular, color: theme.text3)
             entraNote.maximumNumberOfLines = 0
@@ -4180,6 +4198,35 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         polishTestResultLabel?.stringValue = ""
         invalidate(.home)
         if key == "bigasr_version" || key == "azure_auth_mode" { invalidate(.model) }
+    }
+
+    @objc private func signInEntra(_ sender: NSButton) {
+        _ = persistAzureFields()
+        let provider = EntraDeviceCodeTokenProvider.shared(config: config)
+        sender.isEnabled = false
+        azureEntraStatus?.stringValue = "正在获取登录码…"
+        provider.signIn(onCode: { [weak self] code in
+            DispatchQueue.main.async {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(code.userCode, forType: .string)
+                self?.azureEntraStatus?.stringValue = "登录码 \(code.userCode) 已复制，请在打开的网页中粘贴并完成登录"
+                NSWorkspace.shared.open(code.verificationURL)
+            }
+        }) { [weak self, weak sender] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                sender?.isEnabled = true
+                switch result {
+                case .success: self.invalidate(.model)
+                case .failure(let error): self.setTestResult(self.azureEntraStatus, ok: false, text: error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    @objc private func signOutEntra(_ sender: NSButton) {
+        EntraDeviceCodeTokenProvider.shared(config: config).signOut()
+        invalidate(.model)
     }
 
     @objc private func testAzureBackupConnection(_ sender: NSButton) {

@@ -85,6 +85,7 @@ struct AzureTextConfiguration {
 enum AzureConfiguration {
     /// Injection point for tests; production reuses one cached CLI provider per tenant.
     static var tokenProvider: (String?) -> AzureTokenProviding = AzureCLITokenProvider.shared
+    static var deviceCodeProvider: (VoicePolishConfig) -> AzureTokenProviding = { EntraDeviceCodeTokenProvider.shared(config: $0) }
 
     static func required(_ config: VoicePolishConfig, _ key: String, _ label: String, env: String? = nil) throws -> String {
         guard let value = config.string(forKey: key, envKey: env)?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
