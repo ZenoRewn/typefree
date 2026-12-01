@@ -102,7 +102,7 @@ private final class TypefreeUpdateDialogController: NSWindowController, NSWindow
             backing: .buffered,
             defer: false
         )
-        window.title = "Typefree 更新"
+        window.title = "Typcho 更新"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
@@ -184,7 +184,7 @@ private final class TypefreeUpdateDialogController: NSWindowController, NSWindow
         let header = NSView()
         header.translatesAutoresizingMaskIntoConstraints = false
         let logo = makeWaveformMark(box: 30, corner: 8)
-        let brand = label("Typefree", size: 13.5, weight: .semibold, color: NSColor(hex: 0x111113))
+        let brand = label("Typcho", size: 13.5, weight: .semibold, color: NSColor(hex: 0x111113))
         header.addSubview(logo)
         header.addSubview(brand)
         let trailingHeaderView: NSView = {
@@ -643,7 +643,7 @@ private final class TypefreeUpdateUserDriver: NSObject, SPUUserDriver {
                 subtitle: "当前没有可安装的新版本。",
                 versionText: currentVersionText(),
                 notesTitle: "更新状态",
-                notes: "Typefree 会每天自动检查一次；有新版本时，左上角才会显示 NEW。",
+                notes: "Typcho 会每天自动检查一次；有新版本时，左上角才会显示 NEW。",
                 notesIsHTML: false,
                 primaryTitle: "好",
                 secondaryTitle: nil,
@@ -778,7 +778,7 @@ private final class TypefreeUpdateUserDriver: NSObject, SPUUserDriver {
 
     private func makeInfo(from item: SUAppcastItem, isReady: Bool, isDownloading: Bool) -> TypefreeUpdateInfo {
         TypefreeUpdateInfo(
-            title: item.title ?? "Typefree 新版本",
+            title: item.title ?? "Typcho 新版本",
             displayVersion: item.displayVersionString,
             buildVersion: item.versionString,
             releaseNotes: Self.releaseNotes(from: item),
@@ -944,6 +944,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
 
     private var isRecording = false
     private var isProcessing = false
+    private var outputSession = OutputSessionState()
+    private var recordingTarget: TextDelivery.Target?
+    private var cancelledTarget: TextDelivery.Target?
+    private var recordingTranslationLanguage: OutputLanguage?
+    private var cancelledTranslationLanguage: OutputLanguage?
+    private var overlayPreviewID: UUID?
     private let debugLogQueue = DispatchQueue(label: "com.voicepolish.debug-log", qos: .utility)
     private let debugLogMaxBytes: UInt64 = 2 * 1024 * 1024
     private let debugLogPrivacyMigrationKey = "debugLogPrivacyMigrationV1"
@@ -960,7 +966,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
     /// 最近一次录音时前台的软件名（给反馈页当线索）
     private var lastRecordingTargetApp: String?
     private var supportPollTimer: Timer?
-    private var pendingPolishWarning: String?  // 润色失败原因（额度用尽等），在文字投递后提醒一次
+    private var pendingPolishWarning: String?
+    private var pendingASRRecoveryHint: String?  // 润色失败原因（额度用尽等），在文字投递后提醒一次
     private var pendingOverlayHide: DispatchWorkItem?  // 防止上一次错误的延时隐藏误杀新录音浮窗
     private var cancelledSamples: [Float]?  // 误点叉号的录音暂存（撤销窗口期内可重新识别）
     private var cancelledSamplesTimer: Timer?  // 撤销窗口到期后清暂存，不让大段音频常驻内存
@@ -1040,7 +1047,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
-        // 用户关了「在 Dock 中显示」：在 Dock 图标出现前就切走，免得启动时闪一下
+        // LSUIElement 让应用从菜单栏模式启动；仅在用户明确开启时显示 Dock 图标。
         DockIcon.apply()
     }
 
@@ -1132,31 +1139,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         textDelivery.debugLog = { [weak self] message in
             self?.debugLog(message)
         }
-        pipeline = VoicePolishPipeline(aiPolisher: aiPolisher, cloudTranscriber: cloudTranscriber)
-        pipeline.debugLog = { [weak self] message in
-            self?.debugLog(message)
-        }
-        pipeline.onStateChange = { [weak self] state in
-            self?.handlePipelineState(state)
-        }
-        pipeline.onOutputLanguageApplied = { [weak self] language, command in
-            // 口令触发的只提示前 3 次（教会用户口令生效了就退场；识别中胶囊的「→ EN」一直在）；默认语言不提示
-            guard let command else { return }
-            DispatchQueue.main.async {
-                let key = "OutputLanguageHintShownCount"
-                let shown = UserDefaults.standard.integer(forKey: key)
-                guard shown < 3 else { return }
-                UserDefaults.standard.set(shown + 1, forKey: key)
-                self?.pendingOutputLanguageHint = "已按口令「\(command.matchedPhrase)」输出\(language.name)"
-            }
-        }
-        pipeline.onPolishFailed = { [weak self] reason in
-            DispatchQueue.main.async { self?.pendingPolishWarning = reason }
-        }
-        // 历史音频始终跟着文字一起保存（按同一保存时长过期删除）。纯本地、不上传。
-        pipeline.audioSaver = { samples, id in
-            AudioClipStore.defaultStore().save(samples: samples, id: id)
-        }
         // 启动迁移历史加密，并在迁移后清理没有对应历史记录的音频文件。
         // 先挂观察者再启动迁移：迁移在后台读密钥，发现旧密钥丢失会广播这条通知
         NotificationCenter.default.addObserver(
@@ -1207,6 +1189,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        outputSession.invalidate()
         NotificationCenter.default.removeObserver(self)
         hotkeyManager?.stop()
         mouseHoldToTalkManager?.stop()
@@ -1221,6 +1204,60 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
             showSettingsCenter()
         }
         return true
+    }
+
+    /// Each recording owns its callbacks and target. Replacing this pipeline
+    /// cannot make an old response appear to belong to the next recording.
+    private func beginOutputSession(target: TextDelivery.Target?) {
+        let sessionID = outputSession.begin()
+        cloudTranscriber?.cancelPendingRequests()
+        cloudTranscriber = CloudASRTranscriber()
+        cloudTranscriber.debugLog = { [weak self] in self?.debugLog($0) }
+        cloudTranscriber.onASRRecovery = { [weak self] event in
+            DispatchQueue.main.async {
+                guard let self, self.outputSession.acceptsUpdates(for: sessionID) else { return }
+                self.pendingASRRecoveryHint = event.message
+                if self.isProcessing { self.overlayWindow.show(state: .processing(message: event.message)) }
+            }
+        }
+        recordingTarget = target
+        recordingTranslationLanguage = nil
+        pendingPolishWarning = nil
+        pendingOutputLanguageHint = nil
+        pendingASRRecoveryHint = nil
+        let sessionPolisher = AIPolisher()
+        sessionPolisher.debugLog = { [weak self] in self?.debugLog($0) }
+        let appName = target?.appName ?? "未知"
+        sessionPolisher.polishLogAppNameProvider = { appName }
+        pipeline = VoicePolishPipeline(aiPolisher: sessionPolisher, cloudTranscriber: cloudTranscriber)
+        pipeline.debugLog = { [weak self] message in
+            self?.debugLog(message)
+        }
+        pipeline.onStateChange = { [weak self] state in
+            self?.handlePipelineState(state, sessionID: sessionID)
+        }
+        pipeline.onOutputLanguageApplied = { [weak self] language, command in
+            // 口令触发的只提示前 3 次（教会用户口令生效了就退场；识别中胶囊的「→ EN」一直在）；默认语言不提示
+            guard let command else { return }
+            DispatchQueue.main.async {
+                guard let self, self.outputSession.acceptsUpdates(for: sessionID) else { return }
+                let key = "OutputLanguageHintShownCount"
+                let shown = UserDefaults.standard.integer(forKey: key)
+                guard shown < 3 else { return }
+                UserDefaults.standard.set(shown + 1, forKey: key)
+                self.pendingOutputLanguageHint = "已按口令「\(command.matchedPhrase)」输出\(language.name)"
+            }
+        }
+        pipeline.onPolishFailed = { [weak self] reason in
+            DispatchQueue.main.async {
+                guard let self, self.outputSession.acceptsUpdates(for: sessionID) else { return }
+                self.pendingPolishWarning = reason
+            }
+        }
+        // 历史音频始终跟着文字一起保存（按同一保存时长过期删除）。纯本地、不上传。
+        pipeline.audioSaver = { samples, id in
+            AudioClipStore.defaultStore().save(samples: samples, id: id)
+        }
     }
 
     // MARK: - Recording Flow
@@ -1243,10 +1280,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
     private func startRecording(feedback: Bool = true) -> Bool {
         guard !isRecording else { return false }
         guard canStartRecording(showFeedback: feedback) else { return false }
-        // 反馈页用：记下这次是在哪个软件里录的（定位「某个软件里不好用」）
-        if let name = NSWorkspace.shared.frontmostApplication?.localizedName, name != "Typefree" {
-            lastRecordingTargetApp = name
-        }
+        overlayPreviewID = nil
+        beginOutputSession(target: TextDelivery.captureTarget())
+        lastRecordingTargetApp = recordingTarget?.appName
+        cancelledSamples = nil
+        cancelledTarget = nil
+        cancelledTranslationLanguage = nil
+        cancelledSamplesTimer?.invalidate()
+        cancelledSamplesTimer = nil
         if isAutoTermCorrectionLearningEnabled {
             HotWordsAutoLearner.shared.finalizePendingLearning(reason: "next_recording")
             HotWordsAutoLearner.shared.stopMonitoring()
@@ -1274,6 +1315,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         }
 
         if let errorMsg = errorMsg {
+            outputSession.invalidate()
             isRecording = false
             statusBar.setTitle("VP")
             showError("录音启动失败: \(errorMsg)")
@@ -1305,12 +1347,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         streamingTimer = nil
         guard streamingEnabled, !processingMode.usesOmniDirectAudio, !voiceQuestionMode else { return }
 
-        // 提交/尾巴都走同一识别版本（不跟随失败回退，保持简单）；试用/自带 key 路由由 transcribe 内部处理。
+        // All chunks keep this recording's transcriber and its sticky backup route.
         let version = cloudTranscriber.currentVersion()
-        let session = StreamingTranscriptionSession(chunkTranscriber: { [weak self] samples, done in
-            self?.cloudTranscriber.transcribe(samples: samples, version: version, completion: done)
-        }, tailTranscriber: { [weak self] samples, done in
-            self?.cloudTranscriber.transcribeAuto(samples: samples, version: version, completion: done)
+        let transcriber = cloudTranscriber!
+        let session = StreamingTranscriptionSession(chunkTranscriber: { samples, done in
+            transcriber.transcribe(samples: samples, version: version, completion: done)
+        }, tailTranscriber: { samples, done in
+            transcriber.transcribeAuto(samples: samples, version: version, completion: done)
         })
         session.debugLog = { [weak self] msg in self?.debugLog(msg) }
         streamingSession = session
@@ -1342,6 +1385,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         isProcessing = true
         statusBar.setTitle("VP⏳")
         let mode = processingMode
+        let languageOverride = recordingTranslationLanguage
         let stoppedAt = Date()
 
         // 收起流式取样定时器，取出本次会话（可能为 nil：omni / 开关关）。
@@ -1350,39 +1394,34 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         let session = streamingSession
         streamingSession = nil
 
+        guard let sessionID = outputSession.id, let currentPipeline = pipeline else { return }
         debugLog("Calling audioRecorder.stopRecording...")
         audioRecorder.stopRecording { [weak self] samples in
-            guard let self = self else { return }
-            self.debugLog("stopRecording callback: samples=\(samples?.count ?? -1)")
-            guard let samples = samples, !samples.isEmpty else {
-                self.debugLog("No audio samples!")
-                DispatchQueue.main.async {
-                    self.recordEmptyResult()
-                }
-                return
-            }
-
-            guard let session = session else {
-                self.pipeline.process(samples: samples, mode: mode, processingStartedAt: stoppedAt)  // omni / 未启用流式：原路径
-                return
-            }
-            // 边录边发：松手时只剩尾巴要识别，先显示"识别中"，尾巴回来后走润色。
             DispatchQueue.main.async {
-                self.handlePipelineState(.transcribing(message: mode.transcriptionOverlayMessage))
-            }
-            session.finish(finalSamples: samples) { [weak self] result in
-                guard let self = self else { return }
-                DispatchQueue.main.async {
-                    switch result {
-                    case .success(let rawText):
-                        self.debugLog("Streaming finish success (\(rawText.count) chars)")
-                        self.pipeline.processTranscribedText(rawText, samples: samples, mode: mode, processingStartedAt: stoppedAt)
-                    case .failure(let error):
-                        if self.cloudTranscriber.currentVersion().provider == .azure {
-                            self.pipeline.processTranscriptionFailure(error, samples: samples, processingStartedAt: stoppedAt)
-                        } else {
-                            self.debugLog("Streaming finish failed: \(error) — fallback to batch")
-                            self.pipeline.process(samples: samples, mode: mode, processingStartedAt: stoppedAt)
+                guard let self, self.outputSession.acceptsUpdates(for: sessionID) else { return }
+                guard let samples, !samples.isEmpty else {
+                    session?.cancel()
+                    self.handlePipelineState(.empty, sessionID: sessionID)
+                    return
+                }
+                self.cloudTranscriber.finishRecording(audioSeconds: Double(samples.count) / 16000)
+                guard let session else {
+                    currentPipeline.process(samples: samples, mode: mode, processingStartedAt: stoppedAt, languageOverride: languageOverride)
+                    return
+                }
+                self.handlePipelineState(.transcribing(message: mode.transcriptionOverlayMessage), sessionID: sessionID)
+                session.finish(finalSamples: samples) { [weak self] result in
+                    DispatchQueue.main.async {
+                        guard let self, self.outputSession.acceptsUpdates(for: sessionID) else { return }
+                        switch result {
+                        case .success(let rawText):
+                            currentPipeline.processTranscribedText(rawText, samples: samples, mode: mode, processingStartedAt: stoppedAt, languageOverride: languageOverride)
+                        case .failure(let error):
+                            if self.cloudTranscriber.currentVersion().provider == .azure {
+                                currentPipeline.processTranscriptionFailure(error, samples: samples, processingStartedAt: stoppedAt)
+                            } else {
+                                currentPipeline.process(samples: samples, mode: mode, processingStartedAt: stoppedAt, languageOverride: languageOverride)
+                            }
                         }
                     }
                 }
@@ -1506,6 +1545,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
     /// 收起胶囊、丢掉录音，不提示「没听到问题」、不给撤销、不调识别
     private func discardAskRecording() {
         guard isRecording, voiceQuestionMode else { return }
+        outputSession.invalidate()
         debugLog("ASK discarded before speech (\(askSpeechDetector.summary))")
         askRecordingStartedAt = nil
         askAwaitingSpeech = false
@@ -1540,6 +1580,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
             return
         }
 
+        cancelledTarget = recordingTarget
+        cancelledTranslationLanguage = recordingTranslationLanguage
+        outputSession.invalidate()
         trialMaxRecordingTimer?.invalidate()
         trialMaxRecordingTimer = nil
         streamingTimer?.invalidate()
@@ -1559,6 +1602,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         audioRecorder.stopRecording { [weak self] samples in
             guard let self = self else { return }
             DispatchQueue.main.async {
+                guard self.outputSession.id == nil, !self.isRecording, !self.isProcessing else { return }
                 guard let samples = samples, !samples.isEmpty else { return }   // 太短没采到内容：静默作罢
                 // 面板续聊取消：不给「撤销」（撤销走的是润色粘贴，不是提问），面板底栏轻提示一下
                 if wasFollowUp { self.answerPanel.setListening(.cancelled); return }
@@ -1579,9 +1623,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         cancelledSamplesTimer?.invalidate()
         cancelledSamplesTimer = nil
         debugLog("UNDO cancel: re-processing \(samples.count) samples")
+        beginOutputSession(target: cancelledTarget)
+        recordingTranslationLanguage = cancelledTranslationLanguage
+        cancelledTranslationLanguage = nil
+        cancelledTarget = nil
         isProcessing = true
         statusBar.setTitle("VP⏳")
-        pipeline.process(samples: samples, mode: processingMode)
+        pipeline.process(samples: samples, mode: processingMode, languageOverride: recordingTranslationLanguage)
     }
 
     /// 启动时把旧的明文历史文字/音频收敛成密文；失败时保留原文件，下次启动再试。
@@ -1657,15 +1705,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7, execute: work)
     }
 
-    private func doneMessage(for text: String, deliveryResult: TextDelivery.DeliveryResult) -> String {
-        switch deliveryResult {
-        case .pasted:
-            return text
-        case .copiedOnlyNeedsAccessibility:
-            return text + "\n(已复制到剪贴板；授予辅助功能权限后可自动粘贴)"
-        }
-    }
-
     /// 建立标准主菜单（App 菜单 + 编辑菜单）。
     /// 关键作用：编辑菜单里「剪切/拷贝/粘贴/全选/撤销」带标准快捷键，
     /// macOS 正是靠这些菜单项把 Cmd+X/C/V/A/Z 分发给当前输入框。
@@ -1678,9 +1717,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         mainMenu.addItem(appItem)
         let appMenu = NSMenu()
         appItem.submenu = appMenu
-        appMenu.addItem(withTitle: "隐藏 Typefree", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "隐藏 Typcho", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "退出 Typefree", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "退出 Typcho", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
         // 编辑菜单（让 Cmd+X/C/V/A/Z 生效）
         let editItem = NSMenuItem()
@@ -1898,7 +1937,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
                 let shown = UserDefaults.standard.integer(forKey: hintKey)
                 if shown < 3 {
                     UserDefaults.standard.set(shown + 1, forKey: hintKey)
-                    self.overlayWindow.showRecordingCaption("移近锁定", seconds: 1.8)
+                    let caption = VoicePolishConfig.shared.bool(forKey: MouseHoldPreferences.translationEnabledKey, defaultValue: true)
+                        ? "右上翻译 · 下拉锁定" : "移近锁定"
+                    self.overlayWindow.showRecordingCaption(caption, seconds: 1.8)
                 }
                 return true
             },
@@ -1907,6 +1948,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         )
         manager.debugLog = { [weak self] msg in
             self?.debugLog("MH: \(msg)")
+        }
+        manager.onTranslationChanged = { [weak self] language in
+            guard let self, self.isRecording, !self.voiceQuestionMode else { return }
+            if language != nil && !self.aiPolisher.isPolishEnabled() {
+                self.overlayWindow.showRecordingCaption("请开启文本模型 · 仍按转录输出", seconds: 2)
+                return
+            }
+            self.recordingTranslationLanguage = language
+            self.overlayWindow.setOutputLanguageTag(language?.tag ?? OutputLanguage.defaultLanguage()?.tag)
+            self.overlayWindow.showRecordingCaption(language.map { "翻译 → \($0.name)" } ?? "恢复默认输出", seconds: 1.2)
         }
         manager.onCancel = { [weak self] in self?.cancelRecording() }
         manager.onLock = { [weak self] in
@@ -2004,6 +2055,23 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         }
     }
 
+    func previewRecordingStyle() {
+        guard !isRecording, !isProcessing else { return }
+        let id = UUID()
+        overlayPreviewID = id
+        overlayWindow.recordingControls = .hidden
+        overlayWindow.askGlow = false
+        overlayWindow.languageTag = nil
+        overlayWindow.show(state: .recording)
+        overlayWindow.updateAudioLevel(0.45)
+        overlayWindow.showRecordingCaption("样式预览 · 未录音", seconds: 3)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, self.overlayPreviewID == id, !self.isRecording, !self.isProcessing else { return }
+            self.overlayWindow.hide()
+            self.overlayPreviewID = nil
+        }
+    }
+
     func showSettingsCenter() {
         SettingsWindowController.show(delegate: self)
     }
@@ -2068,7 +2136,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         let alert = NSAlert()
         alert.messageText = "纠正上次结果"
         let displayText = lastText.count > 80 ? String(lastText.prefix(80)) + "..." : lastText
-        alert.informativeText = "Typefree 输出了：\n\(displayText)\n\n请在下方修改为正确的文字："
+        alert.informativeText = "Typcho 输出了：\n\(displayText)\n\n请在下方修改为正确的文字："
         alert.addButton(withTitle: "学习")
         alert.addButton(withTitle: "取消")
 
@@ -2174,86 +2242,95 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
 
     // MARK: - Pipeline State Handling
 
-    private func handlePipelineState(_ state: VoicePolishPipeline.State) {
-        DispatchQueue.main.async {
+    private func handlePipelineState(_ state: VoicePolishPipeline.State, sessionID: UUID) {
+        DispatchQueue.main.async { [self] in
+            guard self.outputSession.acceptsUpdates(for: sessionID) else { return }
             switch state {
-            case .transcribing(let message):
-                self.overlayWindow.show(state: .processing(message: message))
-
-            case .polishing(let message):
-                self.overlayWindow.show(state: .processing(message: message))
-
+            case .transcribing(let message), .polishing(let message):
+                let display: String
+                if case .transcribing = state { display = self.pendingASRRecoveryHint ?? message } else { display = message }
+                self.overlayWindow.show(state: .processing(message: display))
             case .done(let text):
-                self.debugLog("Pipeline done received on main chars=\(text.count)")
-                self.isProcessing = false
-                self.statusBar.setTitle("VP")
-                let frontmostAppName = self.currentFrontmostAppName()
-                let deliveredText = TextDelivery.adjustedTextForDelivery(text, frontmostAppName: frontmostAppName)
-                if deliveredText != text {
-                    self.debugLog("Chat punctuation: removed trailing full stop")
-                }
-                self.lastDeliveredText = deliveredText
-
-                if self.isAutoTermCorrectionLearningEnabled {
-                    HotWordsAutoLearner.shared.prepareForDelivery()
-                }
-                self.overlayWindow.completeProgressOnly {
-                    self.overlayWindow.hide()
-                }
-                let result = self.textDelivery.deliver(text: deliveredText)
-                if let hint = self.pendingOutputLanguageHint {
-                    self.pendingOutputLanguageHint = nil
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                        self?.overlayWindow.showHint(hint, accent: .success)
-                    }
-                }
-                switch result {
-                case .pasted:
-                    self.debugLog("TextDelivery: deliver returned pasted")
-                case .copiedOnlyNeedsAccessibility:
-                    self.debugLog("TextDelivery: deliver returned copiedOnlyNeedsAccessibility")
-                }
-                // quotaCharCount 只剩统计用途（每周字数限制已在 2026-09-14 取消）：仍按「未赞助 + 自带 Key」口径记，
-                // 保持 input_stats.json 老字段兼容。
-                let usedTrialProxy = self.processingMode.usesCloudTranscription
-                    && !self.cloudTranscriber.isConfigured()
-                    && TrialManager.shared.isInTrial
-                let countsTowardQuota = !LicenseManager.shared.isActivated && !usedTrialProxy
-                InputStats.shared.record(charCount: deliveredText.count,
-                                         countsTowardFreeQuota: countsTowardQuota)
-                AutoLearnScheduler.shared.noteRecordDelivered()
-
-                // 润色失败（额度用尽/欠费等）：文字已照常输出，但明确提醒一次，别让额度耗尽被静默跳过。
-                if let warning = self.pendingPolishWarning {
-                    self.pendingPolishWarning = nil
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                        let tip = !self.aiPolisher.usesAzure && warning.contains("额度") && !LicenseManager.shared.hasActiveMembership() ? " · 开通会员或填自己的 Key 不限量" : ""
-                        self.overlayWindow.showHint("已输出未润色文字（润色失败：\(warning)）\(tip)")
-                    }
-                }
-
-                if self.isAutoTermCorrectionLearningEnabled && result == .pasted {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                        let learner = HotWordsAutoLearner.shared
-                        learner.debugLog = { [weak self] msg in self?.debugLog(msg) }
-                        learner.onLearned = { [weak self] descriptions in
-                            self?.showLearningFeedback(descriptions)
+                guard self.outputSession.claimFinalization(for: sessionID) else { return }
+                let target = self.recordingTarget
+                let deliveredText = TextDelivery.adjustedTextForDelivery(text, frontmostAppName: target?.appName)
+                let languageHint = self.pendingOutputLanguageHint
+                let polishWarning = self.pendingPolishWarning
+                let recoveryHint = self.pendingASRRecoveryHint
+                self.pendingOutputLanguageHint = nil
+                self.pendingPolishWarning = nil
+                self.textDelivery.deliver(text: deliveredText, target: target, isValid: { [weak self] in
+                    self?.outputSession.matches(sessionID) == true
+                }, beforePaste: { [weak self] in
+                    if self?.isAutoTermCorrectionLearningEnabled == true { HotWordsAutoLearner.shared.prepareForDelivery() }
+                }) { [weak self] result in
+                    guard let self, self.outputSession.matches(sessionID) else { return }
+                    self.isProcessing = false
+                    self.statusBar.setTitle("VP")
+                    if result == .pastePosted {
+                        self.overlayWindow.completeProgressOnly { [weak self] in
+                            guard let self, self.outputSession.matches(sessionID) else { return }
+                            self.overlayWindow.hide()
                         }
-                        learner.onLearningCandidate = { [weak self] descriptions in
-                            self?.showLearningSuggestion(descriptions)
+                    } else {
+                        self.overlayWindow.hide()
+                    }
+                    self.debugLog("Text delivery completed: \(result), chars=\(deliveredText.count)")
+                    switch result {
+                    case .cancelled: return
+                    case .copyFailed:
+                        self.showError("未能写入剪贴板，文字可从历史记录找回")
+                        return
+                    case .copiedOnlyNeedsAccessibility:
+                        self.overlayWindow.showHint("已复制；需要辅助功能权限才能自动粘贴", accent: .neutral)
+                    case .copiedOnlyTargetChanged:
+                        self.overlayWindow.showHint("输入位置已变化，文字已复制，请手动粘贴", accent: .neutral)
+                    case .copiedOnlyPasteUnavailable:
+                        self.overlayWindow.showHint("无法自动粘贴，文字已复制", accent: .neutral)
+                    case .pastePosted:
+                        self.lastDeliveredText = deliveredText
+                    }
+                    let usedTrialProxy = self.processingMode.usesCloudTranscription
+                        && !self.cloudTranscriber.isConfigured() && TrialManager.shared.isInTrial
+                    InputStats.shared.record(charCount: deliveredText.count,
+                                             countsTowardFreeQuota: !LicenseManager.shared.isActivated && !usedTrialProxy)
+                    AutoLearnScheduler.shared.noteRecordDelivered()
+                    if let warning = polishWarning {
+                        let location = result == .pastePosted ? "文字已输出" : "文字已复制，请手动粘贴"
+                        let operation = self.recordingTranslationLanguage == nil ? "未润色" : "翻译未完成，保留原文"
+                        self.scheduleOutputHint("\(location)（\(operation)：\(warning)）", sessionID: sessionID)
+                    } else if let hint = languageHint, result == .pastePosted {
+                        self.scheduleOutputHint(hint, sessionID: sessionID)
+                    } else if let hint = recoveryHint {
+                        self.scheduleOutputHint(hint.replacingOccurrences(of: "正在使用", with: "已使用"), sessionID: sessionID)
+                    }
+                    if self.isAutoTermCorrectionLearningEnabled && result == .pastePosted {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                            guard let self, self.outputSession.matches(sessionID), TextDelivery.isCurrentTarget(target) else { return }
+                            let learner = HotWordsAutoLearner.shared
+                            learner.debugLog = { [weak self] in self?.debugLog($0) }
+                            learner.onLearned = { [weak self] descriptions in self?.showLearningFeedback(descriptions) }
+                            learner.onLearningCandidate = { [weak self] descriptions in self?.showLearningSuggestion(descriptions) }
+                            learner.startMonitoring(deliveredText: deliveredText)
                         }
-                        learner.startMonitoring(deliveredText: deliveredText)
                     }
                 }
-
             case .error(let message):
+                guard self.outputSession.claimFinalization(for: sessionID) else { return }
                 self.isProcessing = false
                 self.statusBar.setTitle("VP")
                 self.showError(message)
-
             case .empty:
+                guard self.outputSession.claimFinalization(for: sessionID) else { return }
                 self.recordEmptyResult()
             }
+        }
+    }
+
+    private func scheduleOutputHint(_ text: String, sessionID: UUID) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self, self.outputSession.matches(sessionID) else { return }
+            self.overlayWindow.showHint(text)
         }
     }
 
@@ -2334,7 +2411,7 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        win.title = "Typefree"
+        win.title = "Typcho"
         win.titlebarAppearsTransparent = true
         win.titleVisibility = .hidden
         win.isMovableByWindowBackground = true
@@ -2453,7 +2530,7 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
     private func buildWelcome(into stack: NSStackView) {
         stack.addArrangedSubview(makeBadge("🎙️"))
         stack.setCustomSpacing(26, after: stack.arrangedSubviews.last!)
-        stack.addArrangedSubview(makeTitle("欢迎使用 Typefree"))
+        stack.addArrangedSubview(makeTitle("欢迎使用 Typcho"))
         stack.addArrangedSubview(makeBody("按住快捷键说话，松手就贴上整理好的文字。简单几步就能开始。"))
         stack.setCustomSpacing(30, after: stack.arrangedSubviews.last!)
         stack.addArrangedSubview(makePrimaryButton("开始设置") { [weak self] in

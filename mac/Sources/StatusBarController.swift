@@ -3,32 +3,48 @@ import Cocoa
 import VoicePolishCore
 #endif
 
-class StatusBarController {
+@MainActor
+class StatusBarController: NSObject, NSMenuDelegate {
     private let statusItem: NSStatusItem
     private let appearanceObserver = AppearanceObservingView(frame: .zero)
     private weak var delegate: AppDelegate?
     private let micItem = NSMenuItem(title: "麦克风", action: nil, keyEquivalent: "")
     private let hotkeyHintItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
 
+    private let recentItem = NSMenuItem(title: "最近转写", action: nil, keyEquivalent: "")
+    private let historyQueue = DispatchQueue(label: "ink.zeno.typefree.recent-history", qos: .utility)
+    private var recentResults: [RecentTranscriptionResults.Item] = []
+    private var recentRetention = AIPolisher.HistoryRetention.forever
+    private var recentRevision = 0
+    private var recentLoading = true
+    private let previewPreference = "recent_transcriptions_show_preview"
+
     init(delegate: AppDelegate) {
         self.delegate = delegate
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        super.init()
         if let button = statusItem.button {
+            button.setAccessibilityLabel("Typcho 菜单")
+            button.toolTip = "Typcho · 录音、最近结果与设置"
             button.addSubview(appearanceObserver)
             appearanceObserver.onAppearanceChange = { [weak self] in self?.refreshStatusBarIcon() }
         }
         refreshStatusBarIcon()
 
         let menu = NSMenu()
+        menu.delegate = self
         menu.addItem(withTitle: "开始/停止录音", action: #selector(toggleRecording), keyEquivalent: "")
             .target = self
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(withTitle: "打开 Typefree", action: #selector(openSettingsCenter), keyEquivalent: "")
+        menu.addItem(withTitle: "打开 Typcho", action: #selector(openSettingsCenter), keyEquivalent: "")
             .target = self
         if AppLinks.upstreamUpdatesEnabled {
             menu.addItem(withTitle: "检查更新…", action: #selector(AppDelegate.checkForUpdates(_:)), keyEquivalent: "")
                 .target = delegate
         }
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(recentItem)
+        rebuildRecentMenu()
         menu.addItem(NSMenuItem.separator())
         menu.addItem(micItem)
         rebuildMicSubmenu()
@@ -41,9 +57,13 @@ class StatusBarController {
         menu.addItem(withTitle: "打开辅助功能设置", action: #selector(openAccessibilitySettings), keyEquivalent: "")
             .target = self
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(withTitle: "退出 Typefree", action: #selector(quitApp), keyEquivalent: "q")
+        menu.addItem(withTitle: "退出 Typcho", action: #selector(quitApp), keyEquivalent: "q")
             .target = self
         statusItem.menu = menu
+
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshRecentResults),
+                                               name: AIPolisher.historyDidChangeNotification, object: nil)
+        refreshRecentResults()
 
         setProcessingMode(delegate.currentProcessingMode())
 
@@ -65,6 +85,68 @@ class StatusBarController {
             name: .voicePolishHotkeyDidChange,
             object: nil
         )
+    }
+
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    func menuWillOpen(_ menu: NSMenu) { rebuildRecentMenu() }
+
+    @objc private func refreshRecentResults() {
+        recentRevision += 1
+        let revision = recentRevision
+        recentResults = [] // Deleted/edited results must not remain selectable during refresh.
+        recentLoading = true
+        rebuildRecentMenu()
+        historyQueue.async { [weak self] in
+            let retention = AIPolisher.currentHistoryRetention()
+            let entries = AIPolisher.historyLogFileURL().map { RecentTranscriptionResults.load(from: $0, retention: retention) } ?? []
+            DispatchQueue.main.async {
+                guard let self, self.recentRevision == revision else { return }
+                self.recentResults = entries
+                self.recentRetention = retention
+                self.recentLoading = false
+                self.rebuildRecentMenu()
+            }
+        }
+    }
+
+    private func rebuildRecentMenu() {
+        let menu = NSMenu()
+        let visible = recentResults.filter { RecentTranscriptionResults.isCurrent($0, retention: recentRetention) }
+        let showPreview = UserDefaults.standard.bool(forKey: previewPreference)
+        if visible.isEmpty {
+            let empty = menu.addItem(withTitle: recentLoading ? "正在读取历史…" : "暂无转写结果", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+        }
+        for (index, entry) in visible.enumerated() {
+            let title = showPreview ? entry.preview : "第 \(index + 1) 条 · \(entry.time)"
+            let item = menu.addItem(withTitle: title, action: #selector(copyRecentResult(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = entry
+        }
+        menu.addItem(.separator())
+        let preview = menu.addItem(withTitle: "显示文字预览", action: #selector(toggleRecentPreview), keyEquivalent: "")
+        preview.target = self
+        preview.state = showPreview ? .on : .off
+        menu.addItem(withTitle: "打开完整历史…", action: #selector(openHistory), keyEquivalent: "").target = self
+        recentItem.submenu = menu
+    }
+
+    @objc private func copyRecentResult(_ sender: NSMenuItem) {
+        guard let entry = sender.representedObject as? RecentTranscriptionResults.Item,
+              recentResults.contains(entry), RecentTranscriptionResults.isCurrent(entry, retention: recentRetention) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(entry.text, forType: .string)
+    }
+
+    @objc private func toggleRecentPreview() {
+        UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: previewPreference), forKey: previewPreference)
+        rebuildRecentMenu()
+    }
+
+    @objc private func openHistory() {
+        guard let delegate else { return }
+        DispatchQueue.main.async { SettingsWindowController.show(delegate: delegate, initialPage: .history) }
     }
 
     @objc private func onMicListOrSelectionChanged() {

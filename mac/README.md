@@ -1,12 +1,28 @@
-# Typefree
+# Typcho
 
-本地 Azure 接入版本 · Author: Zeno Ren。支持 Azure GPT 整理／翻译／问答、GPT 文件转写、Speech Fast 和 MAI-Transcribe-2。配置、验证和对照评测见 [Azure 使用指南](docs/AZURE.md)。上游自动更新在本自用构建中停用。
+Typcho 本地 Azure 接入版本 · Author: Zeno Ren。支持 Azure GPT 整理／翻译／问答、GPT 文件转写、Speech Fast 和 MAI-Transcribe-2。配置、验证和对照评测见 [Azure 使用指南](docs/AZURE.md)。上游自动更新在本自用构建中停用。
+
+当前版本 **3.1.0 / Build 31000**：[MAI / Speech Fast 自动主备恢复](docs/ASR-FAILOVER-3.1.0.md)。可见版本和构建号统一保存在 Xcode 项目配置中，关于页显示两者。
+
+默认常驻屏幕顶部菜单栏，不显示 Dock 图标；打开设置窗口时也保持隐藏。点击菜单栏图标 →「打开 Typcho」进入主窗口，需要 Dock 图标时可在「设置 → 在 Dock 中显示」开启，已有的明确选择会保留。
+
+开始录音快捷键可直接在「设置 → 快捷键 → 开始录音快捷键」选择，预设为 **Option（默认）、Command+Option、Shift+Option**；首页的快捷键按钮提供相同选项。选择后立即生效并自动保存，已有单键和自定义快捷键继续可用。组合键需同时按住两键，长按后松开任一键结束；开启单击模式时，短按一次开始，再短按一次结束。无需修改系统快捷键；首次麦克风和辅助功能授权仍由 macOS 管理。
+
+[voxt 对照与优化建议](docs/VOXT-REVIEW-20260920.md)记录了建议优先级、源码依据和本次菜单栏行为的验证结果。
+
+[第一轮优化交付](docs/VOXT-OPTIMIZATION-20260920.md)：会话与输入目标校验、连续粘贴恢复、菜单栏最近 5 条转写、连接验证状态，以及「微软紫蓝」浮窗主题和无录音预览。
+
+[鼠标长按与翻译手势](docs/MOUSE-GESTURES-20260920.md)：在「设置 → 鼠标操作」选择 0.5–2 秒的等待时间；录音开始后右上滑动可按指定语言翻译，移回起点恢复默认输出。
 
 **macOS 上的 AI 语音输入法：按住快捷键说话，松手后文字已经整理好、贴进了光标处。**
 
 [官网 typefree.app](https://typefree.app) · [下载 DMG](https://github.com/kdsz001/typefree/releases/latest/download/Typefree.dmg) · [API Key 配置教程](https://typefree.app/setup-guide.html) · [会员](https://typefree.app/#pricing)
 
 > 这个目录（`mac/`）是 Typefree macOS 版的完整源码，以 GPL-3.0 开源。仓库根目录是官网；功能介绍和动画演示看[仓库首页](../README.md)，这里偏开发者说明。
+
+## Typcho 视觉更新
+
+2026-09-20：原生 Glass 导航、统一深浅主题与全应用改名，见 [视觉更新记录](docs/TYPCHO-DESIGN-20260920.md)。下方关于上游官网、试用与会员的内容保留为来源资料，不代表 Typcho 提供这些服务。
 
 ## 能做什么
 
@@ -31,7 +47,7 @@
 
 ```bash
 cd mac
-./build.sh                       # 产物在 dist/Typefree Install.app
+./build.sh                       # 产物在 dist/Typcho Install.app
 bash scripts/install_app.sh      # 安装到 /Applications，然后自己 open 一下
 ```
 
@@ -43,6 +59,12 @@ bash scripts/install_app.sh      # 安装到 /Applications，然后自己 open �
 
 ```bash
 cd mac/VoicePolishCore && swift test
+```
+
+从仓库根目录运行 macOS 快捷键回归测试（使用临时配置与模拟事件，不录音、不监听全局按键）：
+
+```bash
+bash mac/scripts/test_recording_hotkeys.sh
 ```
 
 ## 目录

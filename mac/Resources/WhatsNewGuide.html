@@ -1,21 +1,21 @@
 <!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>Typefree 新功能</title>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Typcho 新功能</title>
 <style>
   :root{
     --desk:#E6E6E9;
-    --win:#FFFFFF;
+    --win:#F5F6FA;
     --stage:#F2F2F4;
-    --soft:#F7F7F8;
-    --ink:#1D1D1F;
-    --ink2:#515154;
-    --ink3:#86868B;
+    --soft:#EEF0F6;
+    --ink:#202137;
+    --ink2:#4D5268;
+    --ink3:#686E83;
     --line:rgba(0,0,0,.09);
     --line2:rgba(0,0,0,.06);
     --ask:#4085FF;
     --lock:#7AE6A8;
     --cancel:#FF4F45;
     --capfill:#0E0E0F;
-    --primary-bg:#1D1D1F; --primary-fg:#FFFFFF;
+    --primary-bg:#6552BB; --primary-fg:#FFFFFF;
     --field:#FFFFFF; --field-line:rgba(0,0,0,.12);
     --dot:#D8D8DD;
     color-scheme:light dark;
@@ -23,11 +23,11 @@
   /* 深色跟随设置窗（设置 → 外观）；值同 VPTheme 的「原生深灰」。演示舞台保持浅色（它画的是别的 App 的窗口） */
   @media (prefers-color-scheme: dark){
     :root{
-      --win:#1E1E1E; --soft:#282828;
-      --ink:#F5F5F7; --ink2:#D1D1D6; --ink3:#8E8E93;
+      --win:#181A23; --soft:#232632;
+      --ink:#F5F5F7; --ink2:#CDD1E0; --ink3:#A2ABC0;
       --line:rgba(255,255,255,.12); --line2:rgba(255,255,255,.08);
-      --primary-bg:#F5F5F7; --primary-fg:#1D1D1F;
-      --field:#323232; --field-line:rgba(255,255,255,.14);
+      --primary-bg:#C6B5F4; --primary-fg:#241A3C;
+      --field:#2D3140; --field-line:rgba(255,255,255,.14);
       --dot:#48484A;
     }
   }
@@ -547,7 +547,7 @@
       run(c) {
         c.reset(START);
         c.at(250, () => c.move(IN[0], IN[1], 850));
-        c.at(1200, () => { c.down(); c.focus(true); c.step('在输入框上按住鼠标，约半秒'); });
+        c.at(1200, () => { c.down(); c.focus(true); c.step('在输入框上按住鼠标，等待录音浮窗'); });
         c.at(1650, () => { c.held(); c.cap('rec'); c.step('开始说话'); });
         c.at(3800, () => { c.up(); c.step('松开'); c.cap('proc', { text: PROC }); });
         c.at(4500, () => { c.cap('hidden'); c.step('整理好的文字自动输入'); c.type('明天下午三点开会，记得带上电脑。'); });
@@ -597,7 +597,7 @@
         let answer = null;
         c.reset([404, 200]);
         c.at(250, () => c.move(300, 150, 900));
-        c.at(1300, () => { c.down('ask'); c.step('找一块空白处，按住鼠标约半秒'); });
+        c.at(1300, () => { c.down('ask'); c.step('找一块空白处，按住鼠标等待录音'); });
         c.at(1750, () => { c.held(); c.cap('rec', { glow: 'ask' }); c.step('亮蓝光，说出问题'); });
         c.at(3500, () => { c.up(); c.step('松开'); c.cap('proc', { text: '→ AI' }); });
         c.at(4300, () => { c.cap('hidden'); c.step('回答出现在屏幕右上角'); c.panelOpen('RAG 是什么意思？'); answer = c.turn(''); });
@@ -802,4 +802,5 @@
   go(0);
 })();
 </script>
+<footer style="position:fixed;bottom:10px;left:48px;font-size:10px;color:var(--ink3)">Typcho · Author: Zeno Ren</footer>
 </body></html>

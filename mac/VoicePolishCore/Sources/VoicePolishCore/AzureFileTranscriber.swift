@@ -3,20 +3,43 @@ import Foundation
 
 public final class AzureFileTranscriber: FileTranscribing {
     private let kind: AzureASRKind
-    private let config: VoicePolishConfig
+    struct Snapshot {
+        let settings: (url: URL, auth: AzureAuth, deployment: String?)
+        let style: String?
+        let locale: String?
+        init(kind: AzureASRKind, config: VoicePolishConfig) throws {
+            settings = try AzureConfiguration.speech(config: config, kind: kind)
+            style = config.string(forKey: "azure_speech_style")
+            locale = config.string(forKey: "azure_speech_locale")
+        }
+    }
+    private let configuration: () throws -> Snapshot
     private let transport: AzureHTTPClient
     private let vocabulary: () -> [String]
+    private let styleOverride: String?
+    private let maxAttempts: Int
 
     public init(kind: AzureASRKind, config: VoicePolishConfig = .shared, session: URLSession = .shared,
-                vocabulary: @escaping () -> [String] = { PersonalVocabulary.currentWords() }) {
-        self.kind = kind; self.config = config; transport = AzureHTTPClient(session: session); self.vocabulary = vocabulary
+                vocabulary: @escaping () -> [String] = { PersonalVocabulary.currentWords() },
+                styleOverride: String? = nil, maxAttempts: Int = 2) {
+        self.kind = kind; configuration = { try Snapshot(kind: kind, config: config) }
+        transport = AzureHTTPClient(session: session); self.vocabulary = vocabulary
+        self.styleOverride = styleOverride; self.maxAttempts = maxAttempts
+    }
+
+    init(kind: AzureASRKind, snapshot: Result<Snapshot, Error>, session: URLSession,
+         vocabulary: @escaping () -> [String], styleOverride: String?) {
+        self.kind = kind; configuration = { try snapshot.get() }
+        transport = AzureHTTPClient(session: session); self.vocabulary = vocabulary
+        self.styleOverride = styleOverride; maxAttempts = 1
     }
 
     @discardableResult
     public func transcribe(samples: [Float], sampleRate: Int = 16000,
                            completion: @escaping (Result<TranscriptionResult, Error>) -> Void) -> AIRequestCancelling? {
         do {
-            let settings = try AzureConfiguration.speech(config: config, kind: kind)
+            let snapshot = try configuration()
+            let settings = snapshot.settings
             guard sampleRate > 0, !samples.isEmpty, samples.allSatisfy({ $0.isFinite }) else {
                 throw AzureServiceError.invalidAudio("音频为空或格式无效")
             }
@@ -33,12 +56,15 @@ public final class AzureFileTranscriber: FileTranscribing {
             } else {
                 var definition: [String: Any] = [:]
                 if kind == .mai {
-                    let style = config.string(forKey: "azure_speech_style") == "clean" ? "clean" : "verbatim"
+                    let style = (styleOverride ?? snapshot.style) == "clean" ? "clean" : "verbatim"
                     definition["enhancedMode"] = ["enabled": true, "model": "MAI-Transcribe-2", "modelOptions": ["transcribeStyle": style]]
                 }
-                if let locale = config.string(forKey: "azure_speech_locale")?.trimmingCharacters(in: .whitespacesAndNewlines), !locale.isEmpty {
+                if let locale = snapshot.locale?.trimmingCharacters(in: .whitespacesAndNewlines), !locale.isEmpty {
                     guard !locale.contains(","), !locale.contains(";") else { throw AzureServiceError.configuration("Speech 语言提示只填写一个语言；中英混说建议留空自动识别") }
-                    definition["locales"] = [locale]
+                    // Shared language hint, translated to the selected engine's locale convention.
+                    let fastLocales = ["zh": "zh-CN", "en": "en-US", "ja": "ja-JP", "ko": "ko-KR", "fr": "fr-FR", "de": "de-DE", "es": "es-ES"]
+                    let effectiveLocale = kind == .mai ? (locale.split(separator: "-").first.map(String.init) ?? locale) : (fastLocales[locale] ?? locale)
+                    definition["locales"] = [effectiveLocale]
                 }
                 if !words.isEmpty { definition["phraseList"] = ["phrases": Array(words)] }
                 let json = try JSONSerialization.data(withJSONObject: definition, options: .sortedKeys)
@@ -47,14 +73,13 @@ public final class AzureFileTranscriber: FileTranscribing {
             }
             var request = URLRequest(url: settings.url)
             request.httpMethod = "POST"
-            request.setValue(settings.key, forHTTPHeaderField: kind == .openAI ? "api-key" : "Ocp-Apim-Subscription-Key")
             request.setValue("multipart/form-data; boundary=\(form.boundary)", forHTTPHeaderField: "Content-Type")
             request.setValue("application/json", forHTTPHeaderField: "Accept")
             request.timeoutInterval = min(600, max(60, Double(samples.count) / Double(sampleRate) * 0.5 + 60))
             request.httpBody = form.finish()
             let kind = self.kind
             let started = Date()
-            return transport.send(request) { result in
+            func finish(_ result: Result<AzureHTTPResponse, Error>) {
                 completion(result.flatMap { response in
                     Result {
                         guard let json = try JSONSerialization.jsonObject(with: response.data) as? [String: Any] else { throw AzureServiceError.invalidResponse }
@@ -72,6 +97,10 @@ public final class AzureFileTranscriber: FileTranscribing {
                     }
                 })
             }
+            let transport = self.transport, maxAttempts = self.maxAttempts
+            return settings.auth.send(request, keyHeader: kind == .openAI ? "api-key" : "Ocp-Apim-Subscription-Key",
+                                      using: { transport.send($0, maxAttempts: maxAttempts, completion: finish) },
+                                      failure: { finish(.failure($0)) })
         } catch { completion(.failure(error)); return nil }
     }
 }

@@ -1,11 +1,19 @@
 import Cocoa
 import ApplicationServices
+import VoicePolishCore
 
+@MainActor
 class TextDelivery {
-    enum DeliveryResult: Equatable {
-        case pasted
-        case copiedOnlyNeedsAccessibility
+    typealias DeliveryResult = TextOutputCoordinator.Result
+
+    struct Target {
+        let pid: pid_t
+        let appName: String
+        let focusedElement: AXUIElement?
+        let focusedWindow: AXUIElement?
     }
+
+    private let output = TextOutputCoordinator()
 
     var debugLog: ((String) -> Void)?
 
@@ -58,7 +66,7 @@ class TextDelivery {
         return chatAppNames.contains(normalized)
     }
 
-    func hasAccessibilityPermission(promptIfNeeded: Bool = false) -> Bool {
+    nonisolated func hasAccessibilityPermission(promptIfNeeded: Bool = false) -> Bool {
         if promptIfNeeded {
             let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
             return AXIsProcessTrustedWithOptions(options)
@@ -67,62 +75,48 @@ class TextDelivery {
         return AXIsProcessTrusted()
     }
 
-    func deliver(text: String) -> DeliveryResult {
-        let finalText = text
-
-        // 1. Copy to clipboard —— 先快照用户原有剪贴板内容，贴完后还原，避免“占用剪贴板”。
-        let pasteboard = NSPasteboard.general
-        let savedItems = snapshotPasteboard(pasteboard)
-        pasteboard.clearContents()
-        pasteboard.setString(finalText, forType: .string)
-        let changeCountAfterSet = pasteboard.changeCount
-        debugLog?("TextDelivery: pasteboard set chars=\(finalText.count)")
-
-        // 2. Auto-paste only when Accessibility permission is available.
-        guard hasAccessibilityPermission(promptIfNeeded: true) else {
-            // 没有辅助功能权限时不会自动粘贴，需保留我们的文本供用户手动 ⌘V，故不还原。
-            debugLog?("TextDelivery: accessibility missing, copied only")
-            return .copiedOnlyNeedsAccessibility
-        }
-
-        debugLog?("TextDelivery: scheduling paste in 30ms")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
-            self.simulatePaste()
-            self.debugLog?("TextDelivery: simulatePaste posted")
-            // 等粘贴被目标 App 读取后再还原用户原剪贴板。
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                self.restorePasteboard(pasteboard, items: savedItems, expectedChangeCount: changeCountAfterSet)
-            }
-        }
-
-        return .pasted
+    /// Capture identity only; no window text or selected text is read or uploaded.
+    static func captureTarget() -> Target? {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        let element = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(element, 0.2)
+        return Target(pid: app.processIdentifier, appName: app.localizedName ?? "未知",
+                      focusedElement: child(kAXFocusedUIElementAttribute, of: element),
+                      focusedWindow: child(kAXFocusedWindowAttribute, of: element))
     }
 
-    /// 快照当前剪贴板的全部条目（文字/图片/文件等所有类型），用独立副本保存以便稍后写回。
-    private func snapshotPasteboard(_ pasteboard: NSPasteboard) -> [NSPasteboardItem] {
-        guard let items = pasteboard.pasteboardItems else { return [] }
-        return items.map { item in
-            let copy = NSPasteboardItem()
-            for type in item.types {
-                if let data = item.data(forType: type) {
-                    copy.setData(data, forType: type)
-                }
-            }
-            return copy
+    static func isCurrentTarget(_ target: Target?) -> Bool {
+        guard let target, NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid,
+              let app = NSRunningApplication(processIdentifier: target.pid), !app.isTerminated else { return false }
+        let element = AXUIElementCreateApplication(target.pid)
+        AXUIElementSetMessagingTimeout(element, 0.2)
+        if let original = target.focusedWindow {
+            guard let current = child(kAXFocusedWindowAttribute, of: element), CFEqual(original, current) else { return false }
         }
+        if let original = target.focusedElement {
+            guard let current = child(kAXFocusedUIElementAttribute, of: element), CFEqual(original, current) else { return false }
+        }
+        return true
     }
 
-    /// 还原用户原剪贴板内容。若期间用户又复制了新东西（changeCount 变化），则放弃还原，保留用户的新内容。
-    private func restorePasteboard(_ pasteboard: NSPasteboard, items: [NSPasteboardItem], expectedChangeCount: Int) {
-        guard pasteboard.changeCount == expectedChangeCount else {
-            debugLog?("TextDelivery: clipboard changed by user, skip restore")
-            return
-        }
-        pasteboard.clearContents()
-        if !items.isEmpty {
-            pasteboard.writeObjects(items)
-        }
-        debugLog?("TextDelivery: clipboard restored items=\(items.count)")
+    private static func child(_ attribute: String, of element: AXUIElement) -> AXUIElement? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    func deliver(text: String, target: Target?, isValid: @escaping () -> Bool,
+                 beforePaste: @escaping () -> Void, completion: @escaping (DeliveryResult) -> Void) {
+        output.deliver(text, isValid: isValid, readiness: { [weak self] in
+            guard let self, self.hasAccessibilityPermission() else { return .needsAccessibility }
+            guard Self.isCurrentTarget(target) else { return .targetChanged }
+            beforePaste()
+            return Self.isCurrentTarget(target) ? .ready : .targetChanged
+        }, postPaste: { [weak self] in
+            guard let self else { return false }
+            return self.simulatePaste()
+        }, completion: completion)
     }
 
     func openAccessibilitySettings() {
@@ -131,34 +125,16 @@ class TextDelivery {
         }
     }
 
-    /// 通过辅助功能 API 读取当前聚焦输入框的文字内容
-    private func readFocusedTextFieldValue() -> String? {
-        let systemWide = AXUIElementCreateSystemWide()
-        var focusedElement: AnyObject?
-        guard AXUIElementCopyAttributeValue(systemWide, kAXFocusedUIElementAttribute as CFString, &focusedElement) == .success else {
-            return nil
-        }
-        var value: AnyObject?
-        guard AXUIElementCopyAttributeValue(focusedElement as! AXUIElement, kAXValueAttribute as CFString, &value) == .success else {
-            return nil
-        }
-        return value as? String
-    }
-
-    private func simulatePaste() {
-        // Create ⌘V key event
-        let vKeyCode: CGKeyCode = 9  // 'v' key
-
-        // Key down
-        if let keyDown = CGEvent(keyboardEventSource: nil, virtualKey: vKeyCode, keyDown: true) {
-            keyDown.flags = .maskCommand
-            keyDown.post(tap: .cghidEventTap)
-        }
-
-        // Key up
-        if let keyUp = CGEvent(keyboardEventSource: nil, virtualKey: vKeyCode, keyDown: false) {
-            keyUp.flags = .maskCommand
-            keyUp.post(tap: .cghidEventTap)
-        }
+    private func simulatePaste() -> Bool {
+        // Create both events before posting either, so allocation failure cannot
+        // leave an unmatched key-down. Success only means the events were posted.
+        guard let source = CGEventSource(stateID: .hidSystemState),
+              let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
+              let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else { return false }
+        keyDown.flags = .maskCommand
+        keyUp.flags = .maskCommand
+        keyDown.post(tap: .cghidEventTap)
+        keyUp.post(tap: .cghidEventTap)
+        return true
     }
 }

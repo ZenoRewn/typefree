@@ -11,11 +11,11 @@ enum MouseHoldToTalkSettings {
     static let askEnabledKey = "mouse_hold_ask_enabled"
     static let askDefaultEnabled = true
     /// 按住多久算「长按」。普通点击通常 0.1～0.2 秒；再短会把慢点击误判成长按。
-    static let holdThreshold: TimeInterval = 0.45
+    static var holdThreshold: TimeInterval { MouseHoldPreferences.holdDelay() }
     /// 按下后多久做一次预热查询（让 Chromium 类 App 开始算精确命中）
     static let warmUpDelay: TimeInterval = 0.12
     /// 按下后指针移动超过这个距离（点）就当成拖拽，不再触发
-    static let moveTolerance: CGFloat = 6
+    static let moveTolerance = CGFloat(MouseHoldActivation.movementTolerance)
     /// 问 AI 已开始录音、还没判断出开口时，指针移动超过这个距离就当成在 App 里拖选文字，悄悄撤销。
     /// 比 moveTolerance 宽得多：收音小时可能一直判断不出开口，边说边轻微挪动鼠标不能把问题丢掉。
     static let askPendingMoveTolerance: CGFloat = 20
@@ -59,7 +59,7 @@ struct MouseHoldGesture {
     let armed: Bool
 }
 
-/// 鼠标长按说话（实验功能）：在输入框上按住左键约半秒开始录音，松开即停；下拉锁定后松手继续。
+/// 鼠标长按说话：在输入框上按住左键达到用户设定的时长后开始录音，松开即停；下拉锁定后松手继续。
 /// 只旁观事件、不拦截、不吞事件——输入框里按下只是把光标放过去，松手什么也不触发，所以安全；
 /// 按在别处（按钮、列表、图片……）一律不触发。判定逻辑在 TextInputLocator，跨进程查询放后台队列。
 final class MouseHoldToTalkManager {
@@ -75,6 +75,11 @@ final class MouseHoldToTalkManager {
         let pid: pid_t
         let bundleID: String?
         let appName: String
+        let startedAt: TimeInterval
+        let activation: MouseHoldActivation
+        let translationLanguage: OutputLanguage?
+        var translationGesture = MouseTranslationGesture()
+        var isAskMode = false
         /// 按在自家窗口（新功能引导的「试一试」输入框）上：只允许输入框长按说话，不触发问 AI
         var recording = false
         /// 已向目标 App 合成过「松开」：系统层面的按键状态已不可信，只认硬件层状态 / 真实松开事件
@@ -128,6 +133,8 @@ final class MouseHoldToTalkManager {
     /// 拖开取消：待取消状态下松手时调用（代替 onStop）
     var onCancel: (() -> Void)?
     var onLock: (() -> Void)?
+    /// A per-recording request only; nil restores the existing default output mode.
+    var onTranslationChanged: ((OutputLanguage?) -> Void)?
     /// 长按在非输入框、又不是能点的东西上：开始「问 AI」录音（返回 false = 不开始）。nil = 不支持问 AI
     var onStartAsk: (() -> Bool)?
     /// 自己 App 的窗口一律不触发，唯独新功能引导窗里的「试一试」输入框放行：返回引导窗的窗口编号
@@ -268,12 +275,16 @@ final class MouseHoldToTalkManager {
         let downLocation = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(downLocation, $0.frame, false) }
         let availableBelow = screen.map { downLocation.y - $0.visibleFrame.minY }
-        var current = Press(
+        let current = Press(
             id: pressCounter,
             downPoint: point,
             pid: pid,
             bundleID: running?.bundleIdentifier,
             appName: running?.localizedName ?? "pid \(pid)",
+            startedAt: ProcessInfo.processInfo.systemUptime,
+            activation: MouseHoldActivation(delay: MouseHoldToTalkSettings.holdThreshold),
+            translationLanguage: VoicePolishConfig.shared.bool(forKey: MouseHoldPreferences.translationEnabledKey, defaultValue: true)
+                ? MouseHoldPreferences.translationLanguage() : nil,
             downLocation: downLocation,
             lockDistance: availableBelow.map { MouseHoldToTalkSettings.lockDistance(availableBelow: $0) }
                 ?? MouseHoldToTalkSettings.lockArmDistance
@@ -289,9 +300,9 @@ final class MouseHoldToTalkManager {
 
         let work = DispatchWorkItem { [weak self] in self?.decide(pressID: pressID) }
         decisionWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + MouseHoldToTalkSettings.holdThreshold, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + current.activation.delay, execute: work)
 
-        if let bundleID = current.bundleID, WeChatInputRegion.bundleIDs.contains(bundleID) {
+        if MouseHoldToTalkSettings.isEnabled, let bundleID = current.bundleID, WeChatInputRegion.bundleIDs.contains(bundleID) {
             scheduleWeChatPreempt(pressID: pressID, point: point, pid: pid, startedAt: ProcessInfo.processInfo.systemUptime)
         }
     }
@@ -345,7 +356,14 @@ final class MouseHoldToTalkManager {
                 self.releasePress(via: "physical button state")
                 return
             }
-            if live.recording { self.trackCancelGesture(pressID: pressID) }
+            if live.recording {
+                self.trackCancelGesture(pressID: pressID)
+            } else if Self.distanceFromAnchor(live) > MouseHoldActivation.movementTolerance {
+                // A synthetic mouse-up can turn subsequent hardware dragging into
+                // mouse-moved events. Keep ordinary text selection from starting audio.
+                self.cancelPending()
+                self.press = nil
+            }
         }
         RunLoop.main.add(poller, forMode: .common)
         physicalReleasePoller = poller
@@ -357,6 +375,24 @@ final class MouseHoldToTalkManager {
         guard var current = press, current.id == pressID, current.recording else { return }
         if current.locked {
             trackLockedCancelGesture(current: current, cursor: cursor)
+            return
+        }
+        let wasTranslation = current.translationGesture.isSelected
+        let reservesTranslation = current.translationGesture.update(
+            dx: Double(cursor.x - current.downLocation.x), dy: Double(cursor.y - current.downLocation.y),
+            eligible: !current.isAskMode && current.translationLanguage != nil)
+        if wasTranslation != current.translationGesture.isSelected {
+            onTranslationChanged?(current.translationGesture.isSelected ? current.translationLanguage : nil)
+        }
+        if reservesTranslation {
+            current.armed = false
+            current.towardAccum = 0
+            current.awayAccum = 0
+            current.lastCursor = cursor
+            press = current
+            onHoldGestureUpdate?(MouseHoldGesture(anchor: current.downLocation, cursor: cursor,
+                                                 distance: hypot(cursor.x - current.downLocation.x, cursor.y - current.downLocation.y),
+                                                 progress: 0, armed: false))
             return
         }
         let downward = current.downLocation.y - cursor.y // AppKit 屏幕坐标向上为正
@@ -553,10 +589,20 @@ final class MouseHoldToTalkManager {
 
     // MARK: - 判定
 
+    private static func distanceFromAnchor(_ press: Press) -> Double {
+        let cursor = NSEvent.mouseLocation
+        return Double(hypot(cursor.x - press.downLocation.x, cursor.y - press.downLocation.y))
+    }
+
+    private static func canBegin(_ press: Press) -> Bool {
+        let down = press.preempted ? physicalLeftButtonDown() : (NSEvent.pressedMouseButtons & 1 != 0)
+        return press.activation.canBegin(elapsed: ProcessInfo.processInfo.systemUptime - press.startedAt,
+                                         buttonDown: down, distance: distanceFromAnchor(press))
+    }
+
     private func decide(pressID: Int) {
         guard let current = press, current.id == pressID, !current.recording else { return }
-        let stillDown = current.preempted ? Self.physicalLeftButtonDown() : (NSEvent.pressedMouseButtons & 1 != 0)
-        guard stillDown else {
+        guard Self.canBegin(current) else {
             debugLog?("press #\(pressID) already released at threshold")
             press = nil
             return
@@ -592,9 +638,20 @@ final class MouseHoldToTalkManager {
             return
         }
         // 判定期间可能已经松手（松手事件会把 press 清掉，这里是双保险）
-        guard current.preempted ? Self.physicalLeftButtonDown() : (NSEvent.pressedMouseButtons & 1 != 0) else {
+        guard Self.canBegin(current) else {
             debugLog?("press #\(pressID) released during classify")
             press = nil
+            return
+        }
+        if case .editableNearby(_, let input) = verdict {
+            axQueue.async { [weak self] in
+                let error = AXUIElementSetAttributeValue(input, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                DispatchQueue.main.async {
+                    guard let self, self.press?.id == pressID else { return }
+                    guard error == .success else { self.cancelPending(); self.press = nil; return }
+                    self.applyVerdict(.editable("已聚焦邻近输入框"), pressID: pressID)
+                }
+            }
             return
         }
         guard !isRecording(), (askMode ? (onStartAsk?() ?? false) : onStart()) else {
@@ -604,6 +661,7 @@ final class MouseHoldToTalkManager {
         }
         current.recording = true
         current.awaitingSpeech = askMode
+        current.isAskMode = askMode
         press = current
         debugLog?("→ \(askMode ? "onStartAsk" : "onStart") via mouse hold (#\(pressID))")
         // 问 AI：先不接管按键，等用户开口（askSpeechDetected）再接管。按住文字停一下再拖着选字是常见动作，
@@ -612,13 +670,7 @@ final class MouseHoldToTalkManager {
         // 录音开始即把按键交还给 App：之后拖动不会在输入框里拖选文字，也让「拖开取消」成为可能
         releaseButtonForApp(pressID: pressID, point: current.downPoint, reason: "hold started")
         onHoldStarted?(current.downLocation)
-        if case .editableNearby(_, let input) = verdict {
-            // 按在输入框边上：点击落在框外，主动把焦点放进输入框，松手后的文字才粘贴得进去
-            axQueue.async { [weak self] in
-                let err = AXUIElementSetAttributeValue(input, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-                DispatchQueue.main.async { self?.debugLog?("press #\(pressID) focused snapped input: \(err == .success ? "ok" : "err \(err.rawValue)")") }
-            }
-        }
+
     }
 
     private func abortPendingAsk() {

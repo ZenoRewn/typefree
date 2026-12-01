@@ -68,8 +68,9 @@ public class AIPolisher {
         public let kind: String?
         /// 问 AI 的话题 id：同一次对话里的多轮共用，历史页按它合并成一张卡
         public let thread: String?
+        public let asrRouting: ASRRoutingReport?
 
-        public init(time: String, app: String, asr: String, output: String, duration_ms: Int, input_tokens: Int, output_tokens: Int, id: String? = nil, audioFile: String? = nil, kind: String? = nil, thread: String? = nil) {
+        public init(time: String, app: String, asr: String, output: String, duration_ms: Int, input_tokens: Int, output_tokens: Int, id: String? = nil, audioFile: String? = nil, kind: String? = nil, thread: String? = nil, asrRouting: ASRRoutingReport? = nil) {
             self.time = time
             self.app = app
             self.asr = asr
@@ -81,6 +82,7 @@ public class AIPolisher {
             self.audioFile = audioFile
             self.kind = kind
             self.thread = thread
+            self.asrRouting = asrRouting
         }
 
         public var isAsk: Bool { kind == "ask" }
@@ -889,7 +891,7 @@ public class AIPolisher {
 
     // MARK: - 日志
 
-    public func writePolishLog(asr: String, output: String, durationMs: Int, inputTokens: Int = 0, outputTokens: Int = 0, id: String? = nil, audioFile: String? = nil) {
+    public func writePolishLog(asr: String, output: String, durationMs: Int, inputTokens: Int = 0, outputTokens: Int = 0, id: String? = nil, audioFile: String? = nil, asrRouting: ASRRoutingReport? = nil) {
         let entry = makePolishLogEntry(
             asr: asr,
             output: output,
@@ -897,7 +899,8 @@ public class AIPolisher {
             inputTokens: inputTokens,
             outputTokens: outputTokens,
             id: id ?? UUID().uuidString,
-            audioFile: audioFile
+            audioFile: audioFile,
+            asrRouting: asrRouting
         )
 
         // 写入本地记录文件（不外传）
@@ -911,7 +914,7 @@ public class AIPolisher {
         appendToPendingLog(entry)
     }
 
-    func makePolishLogEntry(asr: String, output: String, durationMs: Int, inputTokens: Int, outputTokens: Int, id: String? = nil, audioFile: String? = nil, kind: String? = nil, thread: String? = nil) -> PolishLog {
+    func makePolishLogEntry(asr: String, output: String, durationMs: Int, inputTokens: Int, outputTokens: Int, id: String? = nil, audioFile: String? = nil, kind: String? = nil, thread: String? = nil, asrRouting: ASRRoutingReport? = nil) -> PolishLog {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         return PolishLog(
@@ -925,7 +928,8 @@ public class AIPolisher {
             id: id,
             audioFile: audioFile,
             kind: kind,
-            thread: thread
+            thread: thread,
+            asrRouting: asrRouting
         )
     }
 
@@ -945,6 +949,7 @@ public class AIPolisher {
     }
 
     private func appendToPendingLog(_ entry: PolishLog) {
+        defer { Self.notifyHistoryChanged() }
         // 「不保存数据」：文字不落盘，连刚生成的音频也一并删掉，避免留下孤儿文件
         if Self.currentHistoryRetention() == .off {
             AudioClipStore.defaultStore().delete(fileName: entry.audioFile)

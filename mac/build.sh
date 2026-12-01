@@ -3,7 +3,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-APP_DIR="$SCRIPT_DIR/dist/Typefree Install.app"
+APP_DIR="$SCRIPT_DIR/dist/Typcho Install.app"
 CONTENTS="$APP_DIR/Contents"
 MACOS="$CONTENTS/MacOS"
 RESOURCES="$CONTENTS/Resources"
@@ -20,13 +20,17 @@ if [ -f "$SCRIPT_DIR/local.build.env" ]; then
 fi
 VP_TRIAL_API_BASE="${VP_TRIAL_API_BASE:-}"
 VP_TRIAL_CERT_SHA256="${VP_TRIAL_CERT_SHA256:-}"
+BUILD_OVERRIDES=("PRODUCT_BUNDLE_IDENTIFIER=${TYPCHO_BUNDLE_IDENTIFIER:-ink.zeno.typefree.azure}")
+if [ -n "${TYPCHO_DEVELOPMENT_TEAM:-}" ]; then
+    BUILD_OVERRIDES+=("DEVELOPMENT_TEAM=$TYPCHO_DEVELOPMENT_TEAM" "CODE_SIGN_IDENTITY=Apple Development")
+fi
 SIGNING_NOTE="Note: local builds are ad hoc signed; distribution still needs Developer ID signing and notarization."
 
 print_summary() {
     local app_size
     app_size="$(du -sh "$APP_DIR" | cut -f1)"
     echo ""
-    echo "✅ Typefree install bundle built successfully ($app_size)"
+    echo "✅ Typcho install bundle built successfully ($app_size)"
     echo "   Location: $APP_DIR"
     echo "   $SIGNING_NOTE"
     echo ""
@@ -86,7 +90,7 @@ xcode_signing_ready() {
     [ -d "$PROJECT_PATH" ] || return 1
 
     local settings
-    settings="$(xcodebuild -project "$PROJECT_PATH" -scheme "$SCHEME" -showBuildSettings 2>/dev/null)" || return 1
+    settings="$(xcodebuild -project "$PROJECT_PATH" -scheme "$SCHEME" "${BUILD_OVERRIDES[@]}" -showBuildSettings 2>/dev/null)" || return 1
 
     local team
     local identity
@@ -100,7 +104,7 @@ xcode_signing_ready() {
 }
 
 build_with_xcode() {
-    echo "🔨 Building Typefree with Xcode-managed signing..."
+    echo "🔨 Building Typcho with Xcode-managed signing..."
 
     xcodebuild \
         -project "$PROJECT_PATH" \
@@ -111,6 +115,7 @@ build_with_xcode() {
         ONLY_ACTIVE_ARCH=YES \
         VP_TRIAL_API_BASE="$VP_TRIAL_API_BASE" \
         VP_TRIAL_CERT_SHA256="$VP_TRIAL_CERT_SHA256" \
+        "${BUILD_OVERRIDES[@]}" \
         build
     local xcode_exit=$?
     if [ $xcode_exit -ne 0 ]; then
@@ -118,7 +123,7 @@ build_with_xcode() {
         return 1
     fi
 
-    local built_app="$DERIVED_DATA_PATH/Build/Products/Release/Typefree.app"
+    local built_app="$DERIVED_DATA_PATH/Build/Products/Release/Typcho.app"
     if [ ! -d "$built_app" ]; then
         echo "❌ Xcode build completed without producing $built_app"
         return 1

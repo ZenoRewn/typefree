@@ -37,6 +37,15 @@ enum AzureEvaluate {
 
     private static func run() async throws {
         let args = Array(CommandLine.arguments.dropFirst())
+        if args.first == "--failover-smoke", args.count >= 3 {
+            guard args.contains("--run") else {
+                print("Author: Zeno Ren · Dry run: five synthetic-audio checks (two inject a local HTTP 503, then call the real backup). Add --run --environment. No API calls made.")
+                return
+            }
+            guard args.contains("--environment") else { throw failure("Failover smoke requires --environment; app settings are never modified") }
+            try await failoverSmoke(audio: URL(fileURLWithPath: args[1]), output: URL(fileURLWithPath: args[2]))
+            return
+        }
         if args.first == "--text-smoke", args.count == 2 {
             try await textSmoke(output: URL(fileURLWithPath: args[1]))
             return
@@ -212,6 +221,62 @@ enum AzureEvaluate {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: output.path)
         print(String(decoding: data, as: UTF8.self))
         if results.contains(where: { $0["status"] as? String != "success" }) { throw failure("Some live text checks failed; see the report") }
+    }
+
+    private final class InjectedUnavailable: FileTranscribing {
+        func transcribe(samples: [Float], sampleRate: Int, completion: @escaping (Result<TranscriptionResult, Error>) -> Void) -> AIRequestCancelling? {
+            completion(.failure(AzureServiceError.http(status: 503, code: "simulated_for_validation", requestID: nil, retryAfter: nil)))
+            return nil
+        }
+    }
+
+    /// Bounded, opt-in live validation using a user-provided synthetic WAV. Injected
+    /// failures are explicitly recorded; they do not claim an actual Azure outage.
+    private static func failoverSmoke(audio: URL, output: URL) async throws {
+        guard !FileManager.default.fileExists(atPath: output.path) else { throw failure("Output already exists") }
+        let samples = try readAudio(audio)
+        guard !samples.isEmpty, samples.count <= 16000 * 30 else { throw failure("Use a synthetic WAV of at most 30 seconds") }
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("typcho-failover-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let config = VoicePolishConfig(configDir: scratch, secrets: InMemorySecretStore())
+        try AzureEnvironmentSetup.apply(ProcessInfo.processInfo.environment, to: config)
+        var records: [[String: Any]] = []
+        let scenarios: [(String, CloudASRTranscriber.ASRVersion, Bool, String)] = [
+            ("mai-direct", .azureMAI, false, "verbatim"),
+            ("speech-direct", .azureSpeech, false, "verbatim"),
+            ("mai-clean-recovery", .azureMAI, false, "clean"),
+            ("injected-mai-503-to-real-speech", .azureMAI, true, "verbatim"),
+            ("injected-speech-503-to-real-mai", .azureSpeech, true, "verbatim")
+        ]
+        for (name, primary, injected, style) in scenarios {
+            config.save(values: ["bigasr_version": primary.rawValue, "azure_speech_style": style, "azure_asr_failover_enabled": true])
+            let factory: ((AzureASRKind) -> FileTranscribing)? = injected ? { kind in
+                if kind == primary.azureKind { return InjectedUnavailable() }
+                return AzureFileTranscriber(kind: kind, config: config, styleOverride: "verbatim", maxAttempts: 1)
+            } : nil
+            let transcriber = CloudASRTranscriber(config: config, azureFactory: factory)
+            let started = Date()
+            var record: [String: Any] = ["scenario": name, "primaryFailureInjected": injected]
+            do {
+                let text: String = try await withCheckedThrowingContinuation { continuation in
+                    transcriber.transcribeAuto(samples: samples, sampleRate: 16000, version: primary) { continuation.resume(with: $0) }
+                }
+                guard !text.isEmpty else { throw failure("Empty transcription") }
+                let expected = injected ? primary.azureKind!.backup!.rawValue : primary.rawValue
+                guard transcriber.asrRoutingReport?.usedModels.contains(expected) == true else { throw failure("Unexpected effective model") }
+                record["status"] = "success"; record["syntheticText"] = text
+            } catch { record["status"] = "failed"; record["error"] = error.localizedDescription }
+            record["milliseconds"] = Int(Date().timeIntervalSince(started) * 1000)
+            if let report = transcriber.asrRoutingReport {
+                record["routing"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(report))
+            }
+            records.append(record)
+            print("\(name): \(record["status"]!)")
+        }
+        let data = try JSONSerialization.data(withJSONObject: ["author": "Zeno Ren", "results": records], options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: output, options: .withoutOverwriting)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: output.path)
+        if records.contains(where: { $0["status"] as? String != "success" }) { throw failure("Some failover checks failed; see report") }
     }
     private static func tokens(_ text: String, pattern: String) -> [String] {
         let regex = try! NSRegularExpression(pattern: pattern)

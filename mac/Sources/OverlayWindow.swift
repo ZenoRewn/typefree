@@ -11,9 +11,57 @@ enum OverlayState {
 }
 
 /// 录音浮窗样式：可在「设置 → 设置 → 录音浮窗」里切换。
-enum OverlayStyle: String {
+enum OverlayStyle: String, CaseIterable {
     case colorful   // 彩色 Siri 旋转渐变
     case mono       // 墨黑胶囊 + 白色声波（与 iOS 键盘 / App 图标统一）
+    case microsoft  // 用户指定的微软紫蓝配色
+
+    var title: String {
+        switch self {
+        case .colorful: return "彩色（Siri）"
+        case .mono: return "墨黑 · 白波"
+        case .microsoft: return "微软紫蓝"
+        }
+    }
+
+    // Shared by the actual capsule and its settings preview. Exact sRGB values.
+    static let microsoftColors: [NSColor] = [
+        NSColor(srgbRed: 134 / 255.0, green: 97 / 255.0, blue: 197 / 255.0, alpha: 1),
+        NSColor(srgbRed: 0, green: 120 / 255.0, blue: 212 / 255.0, alpha: 1),
+        NSColor(srgbRed: 197 / 255.0, green: 180 / 255.0, blue: 227 / 255.0, alpha: 1),
+        NSColor(srgbRed: 141 / 255.0, green: 200 / 255.0, blue: 232 / 255.0, alpha: 1),
+    ]
+
+    var ringColors: [NSColor] {
+        if self == .microsoft {
+            let c = Self.microsoftColors
+            return [c[0], c[2], c[3], c[1], c[3], c[0]]
+        }
+        return [
+            NSColor(red: 0.35, green: 0.45, blue: 1.00, alpha: 1),
+            NSColor(red: 0.60, green: 0.30, blue: 0.95, alpha: 1),
+            NSColor(red: 0.95, green: 0.35, blue: 0.60, alpha: 1),
+            NSColor(red: 0.95, green: 0.55, blue: 0.20, alpha: 1),
+            NSColor(red: 0.30, green: 0.85, blue: 0.65, alpha: 1),
+            NSColor(red: 0.35, green: 0.45, blue: 1.00, alpha: 1),
+        ]
+    }
+
+    func waveColor(at fraction: CGFloat) -> NSColor {
+        if self == .mono { return .white }
+        let colors: [NSColor]
+        if self == .microsoft {
+            let c = Self.microsoftColors
+            colors = [c[0], c[2], c[3], c[1]]
+        } else {
+            colors = [NSColor(red: 1, green: 0.25, blue: 0.50, alpha: 1),
+                      NSColor(red: 0.75, green: 0.20, blue: 0.90, alpha: 1),
+                      NSColor(red: 0.30, green: 0.35, blue: 1, alpha: 1)]
+        }
+        let position = min(1, max(0, fraction)) * CGFloat(colors.count - 1)
+        let index = min(Int(position), colors.count - 2)
+        return colors[index].blended(withFraction: position - CGFloat(index), of: colors[index + 1]) ?? colors[index]
+    }
 
     static let userDefaultsKey = "OverlayStyle"
 
@@ -88,6 +136,12 @@ class OverlayWindow {
     var recordingControls: RecordingControls = .cancelAndFinish
     /// 默认输出语言的标签（如 EN）；nil = 跟随说话语言，不显示
     var languageTag: String?
+    /// Update an active recording without recreating its capsule or audio session.
+    func setOutputLanguageTag(_ tag: String?) {
+        languageTag = tag
+        capsuleView?.languageTag = tag
+    }
+
     /// 提问模式（长按空白处问 AI）：录音时胶囊四周一圈蓝色光环
     var askGlow = false
 
@@ -625,16 +679,9 @@ class SiriCapsuleView: NSView {
     private var currentState: OverlayState = .recording
 
     // Colors
-    private let siriColors: [NSColor] = [
-        NSColor(red: 0.35, green: 0.45, blue: 1.00, alpha: 1),   // Blue
-        NSColor(red: 0.60, green: 0.30, blue: 0.95, alpha: 1),   // Purple
-        NSColor(red: 0.95, green: 0.35, blue: 0.60, alpha: 1),   // Pink
-        NSColor(red: 0.95, green: 0.55, blue: 0.20, alpha: 1),   // Orange
-        NSColor(red: 0.30, green: 0.85, blue: 0.65, alpha: 1),   // Teal
-        NSColor(red: 0.35, green: 0.45, blue: 1.00, alpha: 1),
-    ]
+    private lazy var siriColors: [NSColor] = style.ringColors
 
-    private let thinkColors: [NSColor] = [
+    private lazy var thinkColors: [NSColor] = style == .microsoft ? style.ringColors : [
         NSColor(red: 0.40, green: 0.35, blue: 0.95, alpha: 1),
         NSColor(red: 0.55, green: 0.25, blue: 0.90, alpha: 1),
         NSColor(red: 0.70, green: 0.30, blue: 0.95, alpha: 1),
@@ -642,11 +689,6 @@ class SiriCapsuleView: NSView {
         NSColor(red: 0.35, green: 0.50, blue: 0.95, alpha: 1),
         NSColor(red: 0.40, green: 0.35, blue: 0.95, alpha: 1),
     ]
-
-    // Bar gradient colors (pink → purple → blue, like the reference image)
-    private let barColorLeft = NSColor(red: 1.0, green: 0.25, blue: 0.50, alpha: 1)     // Hot pink
-    private let barColorMid  = NSColor(red: 0.75, green: 0.20, blue: 0.90, alpha: 1)    // Purple
-    private let barColorRight = NSColor(red: 0.30, green: 0.35, blue: 1.00, alpha: 1)   // Blue
 
     let style: OverlayStyle
     let controlsMode: OverlayControlsMode
@@ -694,7 +736,7 @@ class SiriCapsuleView: NSView {
 
     /// 静息胶囊填充：墨黑样式＝近黑实心；彩色样式＝半透明深色。
     private var restFillColor: NSColor {
-        style == .mono ? NSColor(white: 0.055, alpha: 0.98) : NSColor(white: 0.05, alpha: 0.62)
+        style == .colorful ? NSColor(white: 0.05, alpha: 0.62) : NSColor(white: 0.055, alpha: 0.98)
     }
 
     private func capsulePath(inset: CGFloat = 0) -> CGPath {
@@ -783,15 +825,8 @@ class SiriCapsuleView: NSView {
             let x = startX + CGFloat(i) * (barW + barSpacing)
             bar.frame = CGRect(x: x, y: pillH/2 - 1, width: barW, height: 2)
 
-            // Gradient color: pink → purple → blue across bars
             let t = CGFloat(i) / CGFloat(barCount - 1)
-            let color: NSColor
-            if t < 0.5 {
-                color = lerpColor(barColorLeft, barColorMid, t: t * 2)
-            } else {
-                color = lerpColor(barColorMid, barColorRight, t: (t - 0.5) * 2)
-            }
-            bar.backgroundColor = (style == .mono ? NSColor.white : color).cgColor
+            bar.backgroundColor = style.waveColor(at: t).cgColor
 
             barClipLayer.addSublayer(bar)
             barLayers.append(bar)
@@ -849,7 +884,7 @@ class SiriCapsuleView: NSView {
             setActionControlsVisible(true)
             showBars(true)
             showThinkMode(false)
-            if style == .colorful { setColors(siriColors, glowAlpha: 0.4) }
+            if style != .mono { setColors(siriColors, glowAlpha: 0.4) }
             else { resetMonoDecor() }
             startAnimation()
         case .processing(let message):
@@ -863,7 +898,7 @@ class SiriCapsuleView: NSView {
             if progressStartTime == nil {
                 showThinkMode(true)
             }
-            if style == .colorful { setColors(thinkColors, glowAlpha: 0.35) }
+            if style != .mono { setColors(thinkColors, glowAlpha: 0.35) }
             startAnimation()
         case .done:
             askGlow = false
@@ -1150,7 +1185,7 @@ class SiriCapsuleView: NSView {
         let cx = bounds.midX, cy = bounds.midY
 
         // 彩色样式才旋转渐变边框 / 外发光 / 缩放脉冲；墨黑样式保持静态。
-        if style == .colorful {
+        if style != .mono {
             // --- Rotate gradient border ---
             let shift = time.truncatingRemainder(dividingBy: 1.0)
             let colors = isRec ? siriColors : thinkColors
@@ -1206,7 +1241,7 @@ class SiriCapsuleView: NSView {
 
                 // Bar opacity: brighter when taller.
                 // 墨黑·白波：抬高短音波的透明度下限，让白色更白、少发灰；彩色 Siri 维持原值。
-                let floor: CGFloat = style == .mono ? 0.8 : 0.5
+                let floor: CGFloat = style == .colorful ? 0.5 : 0.8
                 let brightness: CGFloat = floor + (1 - floor) * (h / maxBarH)
                 barLayers[i].opacity = Float(brightness)
             }

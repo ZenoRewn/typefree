@@ -142,15 +142,59 @@ public final class CloudASRTranscriber {
     private let config: VoicePolishConfig
     private let session: URLSession
     private let azureFactory: (AzureASRKind) -> FileTranscribing
+    private let injectedAzureFactory: ((AzureASRKind) -> FileTranscribing)?
+    private let automaticAzureRecovery: Bool?
+    private var azureRecoverySession: AzureASRFailoverSession?
+    public var onASRRecovery: ((ASRRoutingEvent) -> Void)?
+    public var asrRoutingReport: ASRRoutingReport? {
+        requestLock.lock(); let recovery = azureRecoverySession; requestLock.unlock()
+        return recovery?.report
+    }
     private let requestLock = NSLock()
     private var activeRequests: [UUID: AIRequestCancelling] = [:]
     private var requestGeneration = 0
     public var debugLog: ((String) -> Void)?
 
     public init(config: VoicePolishConfig = .shared, session: URLSession = .shared,
-                azureFactory: ((AzureASRKind) -> FileTranscribing)? = nil) {
+                azureFactory: ((AzureASRKind) -> FileTranscribing)? = nil,
+                automaticAzureRecovery: Bool? = nil) {
         self.config = config; self.session = session
+        self.automaticAzureRecovery = automaticAzureRecovery
         self.azureFactory = azureFactory ?? { AzureFileTranscriber(kind: $0, config: config, session: session) }
+        injectedAzureFactory = azureFactory
+    }
+
+    private func azureTranscriber(for kind: AzureASRKind) -> FileTranscribing {
+        guard kind.backup != nil else { return azureFactory(kind) }
+        requestLock.lock(); defer { requestLock.unlock() }
+        if let recovery = azureRecoverySession { return recovery }
+        let snapshot = Result { try AzureFileTranscriber.Snapshot(kind: kind, config: config) }
+        let settings = try? snapshot.get()
+        let words = PersonalVocabulary.currentWords()
+        let transportSession = session, injection = injectedAzureFactory
+        let scope = ConnectionCheckStore.fingerprint([
+            "endpoint": settings?.settings.url.absoluteString ?? "",
+            "key": settings?.settings.auth.fingerprint ?? "",
+            "locale": settings?.locale ?? ""
+        ])
+        let recovery = AzureASRFailoverSession(preferred: kind,
+            enabled: automaticAzureRecovery ?? config.bool(forKey: "azure_asr_failover_enabled", defaultValue: true),
+            scope: scope, maiStyle: settings?.style ?? "verbatim", factory: { kind, style in
+                injection?(kind) ?? AzureFileTranscriber(kind: kind, snapshot: snapshot, session: transportSession,
+                                                       vocabulary: { words }, styleOverride: style)
+            })
+        recovery.onRecovery = { [weak self] event in
+            self?.debugLog?("Azure ASR recovery: \(event.message)")
+            self?.onASRRecovery?(event)
+        }
+        azureRecoverySession = recovery
+        return recovery
+    }
+
+    public func finishRecording(audioSeconds: Double) {
+        guard let kind = currentVersion().azureKind, kind.backup != nil,
+              let recovery = azureTranscriber(for: kind) as? AzureASRFailoverSession else { return }
+        recovery.setCompletionBudget(audioSeconds: audioSeconds)
     }
 
     public func cancelPendingRequests() {
@@ -256,6 +300,10 @@ public final class CloudASRTranscriber {
     /// 明显缩短长录音等待；短录音、无停顿录音与 transcribe 完全一致。
     /// 并发上限默认 5，可用隐藏配置 chunk_asr_max_concurrent 调整；设为 1 即关闭分段（应急开关）。
     public func transcribeAuto(samples: [Float], sampleRate: Int = 16000, version: ASRVersion, completion: @escaping (Result<String, Error>) -> Void) {
+        if let kind = version.azureKind, kind.backup != nil,
+           let recovery = azureTranscriber(for: kind) as? AzureASRFailoverSession {
+            recovery.setCompletionBudget(audioSeconds: Double(samples.count) / Double(max(1, sampleRate)))
+        }
         requestLock.lock(); let generation = requestGeneration; requestLock.unlock()
         // 百炼限流是 100 RPM 且突发按秒级（约 1.6 次/秒）判定，一口气 5 段易被拒且其报错不走重试，
         // 故百炼降到 2 路并发；火山极速版官方默认 5 并发、标准版/2.0 为 20 QPS，用满 5 路没问题。
@@ -305,6 +353,10 @@ public final class CloudASRTranscriber {
         // Explicit Azure selection is always direct, even with missing credentials
         // or an active hosted membership. Never upload to a different vendor.
         if let kind = version.azureKind {
+            // Removing credentials takes effect for new submissions even while
+            // this recording retains a snapshot for an already in-flight fallback.
+            do { _ = try AzureConfiguration.speech(config: config, kind: kind) }
+            catch { completion(.failure(error)); return }
             let id = UUID()
             requestLock.lock()
             let generation = requestGeneration
@@ -312,7 +364,7 @@ public final class CloudASRTranscriber {
             // Completion can be synchronous on invalid configuration; track that
             // before registering the returned cancellable.
             let state = AzureRegistrationState()
-            let request = azureFactory(kind).transcribe(samples: samples, sampleRate: sampleRate) { result in
+            let request = azureTranscriber(for: kind).transcribe(samples: samples, sampleRate: sampleRate) { result in
                 self.requestLock.lock()
                 state.finished = true
                 self.activeRequests.removeValue(forKey: id)

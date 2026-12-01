@@ -285,6 +285,51 @@ final class AzureServicesTests: XCTestCase {
         wait(for: [finished], timeout: 2)
     }
 
+    func testMAIWrappedPlainTextErrorExplainsUnsupportedStyleWithoutLeakingBody() {
+        // Actual Speech gateway response: text before and after an embedded JSON error.
+        var calls = 0
+        AzureStubProtocol.handler = { _ in
+            calls += 1
+            return .init(status: 400, headers: ["apim-request-id": "mai-request"], body: """
+                MAI service returned an error: BadRequest - {"error":{"code":"unsupported_transcript_mode","message":"Unsupported transcript mode: 'clean'. private-transcript"}}
+                Please check this guide https://example.test/?key=private-secret
+                """)
+        }
+        let done = expectation(description: "MAI error")
+        AzureFileTranscriber(kind: .mai, config: config, session: session).transcribe(samples: [0.1]) { result in
+            guard case .failure(let error) = result else { done.fulfill(); return XCTFail("Must surface failure") }
+            guard case .http(400, "unsupported_transcript_mode", "mai-request", nil)? = error as? AzureServiceError else {
+                done.fulfill(); return XCTFail("Must retain the service code and request ID")
+            }
+            XCTAssertTrue(error.localizedDescription.contains("逐字保留"))
+            XCTAssertFalse(error.localizedDescription.contains("private-transcript"))
+            XCTAssertFalse(error.localizedDescription.contains("private-secret"))
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 2)
+        XCTAssertEqual(calls, 1, "A deterministic 400 must not re-upload audio")
+    }
+
+    func testStructuredUnsupportedStyleErrorAlsoExplainsHowToRecover() {
+        AzureStubProtocol.handler = { _ in
+            .init(status: 400, body: #"{"error":{"code":"unsupported_transcript_mode","message":"unsupported"}}"#)
+        }
+        generate { result in
+            guard case .failure(let error) = result else { return XCTFail() }
+            XCTAssertTrue(error.localizedDescription.contains("逐字保留"))
+            XCTAssertTrue(error.localizedDescription.contains("模型"))
+        }
+    }
+
+    func testUnstructuredBadRequestDoesNotExposeResponseBody() {
+        AzureStubProtocol.handler = { _ in .init(status: 400, body: "private-transcript private-secret") }
+        generate { result in
+            guard case .failure(let error) = result else { return XCTFail() }
+            XCTAssertTrue(error.localizedDescription.contains("HTTP 400"))
+            XCTAssertFalse(error.localizedDescription.contains("private-"))
+        }
+    }
+
     func testEndpointNormalizationAndValidation() throws {
         XCTAssertEqual(try AzureEndpoint.url("https://example.openai.azure.com/openai/v1/", path: "/openai/v1/chat/completions").path, "/openai/v1/chat/completions")
         for input in ["http://example.com", "https://user:secret@example.com", "https://example.com?key=secret", "https://example.com/wrong"] {
@@ -327,4 +372,222 @@ final class AzureServicesTests: XCTestCase {
             wait(for: [done], timeout: 4)
         }
     }
+
+    func testCloudFacadeFailsOverWithoutRetryMultiplicationAndKeepsPreference() {
+        config.save(values: ["bigasr_version": "azure_mai", "azure_asr_failover_enabled": true])
+        var modes: [Bool] = []
+        AzureStubProtocol.handler = { r in
+            let wire = String(decoding: self.body(r), as: UTF8.self)
+            let mai = wire.contains("MAI-Transcribe-2")
+            modes.append(mai)
+            return mai ? .init(status: 503, body: "{}") : .init(body: #"{"combinedPhrases":[{"text":"backup result"}]}"#)
+        }
+        let transcriber = CloudASRTranscriber(config: config, session: session)
+        let done = expectation(description: "facade fallback")
+        transcriber.transcribeAuto(samples: [0.1], sampleRate: 16000, version: .azureMAI) {
+            XCTAssertEqual(try? $0.get(), "backup result"); done.fulfill()
+        }
+        wait(for: [done], timeout: 2)
+        XCTAssertEqual(modes, [true, false])
+        XCTAssertEqual(config.string(forKey: "bigasr_version"), "azure_mai")
+        XCTAssertEqual(transcriber.asrRoutingReport?.events.count, 1)
+    }
+
+    func testExplicitConnectionTestDoesNotMaskPrimaryFailureWithBackup() {
+        var calls = 0
+        AzureStubProtocol.handler = { _ in calls += 1; return .init(status: 503, body: "{}") }
+        let transcriber = CloudASRTranscriber(config: config, session: session, automaticAzureRecovery: false)
+        let done = expectation(description: "primary failed")
+        transcriber.transcribe(samples: [0.1], version: .azureMAI) {
+            if case .success = $0 { XCTFail() }; done.fulfill()
+        }
+        wait(for: [done], timeout: 2)
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testFailoverKeepsRecordingResourceSnapshotWhenSettingsChangeInFlight() {
+        config.save(values: ["azure_asr_failover_enabled": true, "azure_speech_locale": "zh"])
+        AzureStubProtocol.handler = { r in
+            let wire = String(decoding: self.body(r), as: UTF8.self)
+            XCTAssertEqual(r.url?.host, "example.cognitiveservices.azure.com")
+            XCTAssertEqual(r.value(forHTTPHeaderField: "Ocp-Apim-Subscription-Key"), "speech-secret")
+            if wire.contains("MAI-Transcribe-2") {
+                self.config.save(values: ["azure_speech_endpoint": "https://changed.cognitiveservices.azure.com",
+                                         "azure_speech_api_key": "changed-secret", "azure_speech_locale": "en"])
+                return .init(status: 503, body: "{}")
+            }
+            XCTAssertTrue(wire.contains(#""locales":["zh-CN"]"#))
+            return .init(body: #"{"combinedPhrases":[{"text":"backup result"}]}"#)
+        }
+        let transcriber = CloudASRTranscriber(config: config, session: session)
+        let done = expectation(description: "snapshot preserved")
+        transcriber.transcribe(samples: [0.1], version: .azureMAI) { XCTAssertEqual(try? $0.get(), "backup result"); done.fulfill() }
+        wait(for: [done], timeout: 2)
+    }
+
+    func testRecoveryStyleOverrideAndLocaleMappingDoNotMutateConfiguration() {
+        config.save(values: ["azure_speech_style": "clean", "azure_speech_locale": "zh-CN"])
+        for kind in [AzureASRKind.mai, .speechFast] {
+            AzureStubProtocol.handler = { r in
+                let wire = String(decoding: self.body(r), as: UTF8.self)
+                XCTAssertTrue(wire.contains(kind == .mai ? #""locales":["zh"]"# : #""locales":["zh-CN"]"#))
+                if kind == .mai { XCTAssertTrue(wire.contains("verbatim")); XCTAssertFalse(wire.contains("clean")) }
+                else { XCTAssertFalse(wire.contains("enhancedMode")) }
+                return .init(body: #"{"combinedPhrases":[]}"#)
+            }
+            let done = expectation(description: "locale mapping")
+            AzureFileTranscriber(kind: kind, config: config, session: session, styleOverride: "verbatim").transcribe(samples: [0.1]) { _ in done.fulfill() }
+            wait(for: [done], timeout: 2)
+        }
+        XCTAssertEqual(config.string(forKey: "azure_speech_style"), "clean")
+        XCTAssertEqual(config.string(forKey: "azure_speech_locale"), "zh-CN")
+    }
+}
+
+final class FakeAzureTokenProvider: AzureTokenProviding {
+    var result: Result<String, Error>
+    private(set) var calls = 0
+    init(_ result: Result<String, Error>) { self.result = result }
+    func token(completion: @escaping (Result<String, Error>) -> Void) {
+        calls += 1
+        DispatchQueue.global().async { completion(self.result) }
+    }
+}
+
+final class AzureEntraAuthTests: XCTestCase {
+    var directory: URL!
+    var config: VoicePolishConfig!
+    var session: URLSession!
+    var provider: FakeAzureTokenProvider!
+    var tenants: [String?] = []
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        config = VoicePolishConfig(configDir: directory, secrets: InMemorySecretStore())
+        config.save(values: ["azure_auth_mode": "azure_cli", "azure_tenant_id": "contoso-tenant",
+                             "azure_openai_endpoint": "https://example.openai.azure.com/", "azure_openai_deployment": "my-polisher",
+                             "azure_openai_transcription_deployment": "my-transcriber",
+                             "azure_speech_endpoint": "https://example.cognitiveservices.azure.com"])
+        let settings = URLSessionConfiguration.ephemeral
+        settings.protocolClasses = [AzureStubProtocol.self]
+        session = URLSession(configuration: settings)
+        provider = FakeAzureTokenProvider(.success("entra-token"))
+        AzureConfiguration.tokenProvider = { [unowned self] tenant in self.tenants.append(tenant); return self.provider }
+    }
+    override func tearDownWithError() throws {
+        AzureConfiguration.tokenProvider = AzureCLITokenProvider.shared
+        session.invalidateAndCancel()
+        AzureStubProtocol.handler = nil
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    func testTextUsesBearerTokenWithoutAPIKey() {
+        AzureStubProtocol.handler = { r in
+            XCTAssertEqual(r.value(forHTTPHeaderField: "Authorization"), "Bearer entra-token")
+            XCTAssertNil(r.value(forHTTPHeaderField: "api-key"))
+            return .init(body: #"{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"#)
+        }
+        let done = expectation(description: "text")
+        AzureTextGenerator(config: config, session: session).generate(task: .polish, messages: [["role": "user", "content": "hi"]], onPartial: nil) { result in
+            XCTAssertEqual(try? result.get().text, "ok"); done.fulfill()
+        }
+        wait(for: [done], timeout: 4)
+        XCTAssertEqual(tenants.first, "contoso-tenant")
+    }
+
+    func testAllSpeechKindsUseBearerToken() {
+        for kind in AzureASRKind.allCases {
+            AzureStubProtocol.handler = { r in
+                XCTAssertEqual(r.value(forHTTPHeaderField: "Authorization"), "Bearer entra-token")
+                XCTAssertNil(r.value(forHTTPHeaderField: "api-key"))
+                XCTAssertNil(r.value(forHTTPHeaderField: "Ocp-Apim-Subscription-Key"))
+                return .init(body: kind == .openAI ? #"{"text":"ok"}"# : #"{"combinedPhrases":[{"text":"ok"}]}"#)
+            }
+            let done = expectation(description: "asr")
+            AzureFileTranscriber(kind: kind, config: config, session: session).transcribe(samples: [0.1], sampleRate: 16000) { result in
+                XCTAssertEqual(try? result.get().text, "ok"); done.fulfill()
+            }
+            wait(for: [done], timeout: 4)
+        }
+    }
+
+    func testTokenFailureSurfacesWithoutSendingRequest() {
+        provider.result = .failure(AzureServiceError.configuration("请执行 az login"))
+        AzureStubProtocol.handler = { _ in XCTFail("must not send"); return .init() }
+        let done = expectation(description: "fail")
+        AzureTextGenerator(config: config, session: session).generate(task: .polish, messages: [["role": "user", "content": "hi"]], onPartial: nil) { result in
+            guard case .failure(let error) = result else { return XCTFail() }
+            XCTAssertEqual(error.localizedDescription, "请执行 az login"); done.fulfill()
+        }
+        wait(for: [done], timeout: 4)
+    }
+
+    func testCancelBeforeTokenArrivesCompletesOnceAndNeverSends() {
+        let gate = DispatchSemaphore(value: 0)
+        final class Slow: AzureTokenProviding {
+            let gate: DispatchSemaphore
+            init(_ gate: DispatchSemaphore) { self.gate = gate }
+            func token(completion: @escaping (Result<String, Error>) -> Void) {
+                DispatchQueue.global().async { self.gate.wait(); completion(.success("late")) }
+            }
+        }
+        AzureConfiguration.tokenProvider = { _ in Slow(gate) }
+        AzureStubProtocol.handler = { _ in XCTFail("must not send"); return .init() }
+        let done = expectation(description: "cancel")
+        var count = 0
+        let call = AzureTextGenerator(config: config, session: session).generate(task: .polish, messages: [["role": "user", "content": "hi"]], onPartial: nil) { result in
+            count += 1
+            if case .failure(let error as URLError) = result { XCTAssertEqual(error.code, .cancelled) } else { XCTFail() }
+            done.fulfill()
+        }
+        call?.cancel()
+        gate.signal()
+        wait(for: [done], timeout: 4)
+        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertEqual(count, 1)
+    }
+
+    func testAPIKeyModeStillRequiresKey() {
+        config.save(value: "api_key", forKey: "azure_auth_mode")
+        XCTAssertThrowsError(try AzureTextConfiguration(config: config, task: .polish))
+    }
+}
+
+final class AzureCLITokenProviderTests: XCTestCase {
+    func token(_ provider: AzureCLITokenProvider) -> Result<String, Error> {
+        let done = expectation(description: "token")
+        var value: Result<String, Error>!
+        provider.token { value = $0; done.fulfill() }
+        wait(for: [done], timeout: 4)
+        return value
+    }
+
+    func testRunsAzWithScopeAndTenantAndCachesUntilNearExpiry() {
+        var now = Date(timeIntervalSince1970: 1_000)
+        var runs: [[String]] = []
+        let provider = AzureCLITokenProvider(tenant: "contoso", locate: { URL(fileURLWithPath: "/opt/homebrew/bin/az") },
+            run: { _, args in runs.append(args); return Data(#"{"accessToken":"t\#(runs.count)","expires_on":4600}"#.utf8) },
+            now: { now })
+        XCTAssertEqual(try? token(provider).get(), "t1")
+        XCTAssertEqual(runs.first, ["account", "get-access-token", "--scope", "https://cognitiveservices.azure.com/.default",
+                                    "--output", "json", "--tenant", "contoso"])
+        now = Date(timeIntervalSince1970: 4_000)
+        XCTAssertEqual(try? token(provider).get(), "t1")
+        now = Date(timeIntervalSince1970: 4_400)
+        XCTAssertEqual(try? token(provider).get(), "t2")
+    }
+
+    func testMissingCLIAndLoginFailureExplainRecovery() {
+        let missing = AzureCLITokenProvider(tenant: nil, locate: { nil }, run: { _, _ in XCTFail(); return Data() }, now: Date.init)
+        XCTAssertTrue(token(missing).failureMessage.contains("Azure CLI"))
+        let loggedOut = AzureCLITokenProvider(tenant: nil, locate: { URL(fileURLWithPath: "/usr/bin/az") },
+            run: { _, _ in throw CocoaError(.executableLoad) }, now: Date.init)
+        XCTAssertTrue(token(loggedOut).failureMessage.contains("az login"))
+        let garbage = AzureCLITokenProvider(tenant: nil, locate: { URL(fileURLWithPath: "/usr/bin/az") },
+            run: { _, _ in Data("not json".utf8) }, now: Date.init)
+        if case .success = token(garbage) { XCTFail() }
+    }
+}
+
+private extension Result where Failure == Error {
+    var failureMessage: String { if case .failure(let e) = self { return e.localizedDescription }; return "" }
 }

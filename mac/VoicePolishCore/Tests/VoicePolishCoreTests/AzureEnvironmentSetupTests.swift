@@ -43,4 +43,17 @@ final class AzureEnvironmentSetupTests: XCTestCase {
         XCTAssertNoThrow(try AzureEnvironmentSetup.apply(env, to: config))
         XCTAssertEqual(config.string(forKey: "bigasr_version"), "azure_openai")
     }
+    func testEntraModeNeedsNoKeysAndRejectsRegionalSpeechEndpoint() throws {
+        var env = environment
+        env["TYPEFREE_AZURE_AUTH"] = "azure_cli"; env["AZURE_TENANT_ID"] = "contoso"
+        env.removeValue(forKey: "AZURE_OPENAI_API_KEY"); env.removeValue(forKey: "AZURE_SPEECH_KEY")
+        XCTAssertThrowsError(try AzureEnvironmentSetup.apply(env, to: config))
+        XCTAssertNil(config.string(forKey: "azure_auth_mode"))
+        env.removeValue(forKey: "AZURE_SPEECH_REGION")
+        env["AZURE_SPEECH_ENDPOINT"] = "https://my-speech.cognitiveservices.azure.com"
+        try AzureEnvironmentSetup.apply(env, to: config)
+        XCTAssertEqual(config.string(forKey: "azure_auth_mode"), "azure_cli")
+        XCTAssertEqual(config.string(forKey: "azure_tenant_id"), "contoso")
+        XCTAssertNil(config.string(forKey: "azure_openai_api_key"))
+    }
 }

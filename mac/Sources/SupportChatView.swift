@@ -134,7 +134,7 @@ final class SupportChatView: NSView, NSTextViewDelegate {
     private func buildList() -> NSView {
         let root = NSView()
 
-        let header = makeHeader(eyebrow: "TYPEFREE / 反馈", title: "反馈",
+        let header = makeHeader(eyebrow: "TYPCHO / 反馈", title: "反馈",
                                 sub: "遇到问题或有建议，提交一个工单。开发者的回复会出现在对应工单里。")
         let newButton = VPButton(title: "提交工单", style: .primary, size: .regular, theme: theme,
                                  target: self, action: #selector(openNewForm))
@@ -325,7 +325,7 @@ final class SupportChatView: NSView, NSTextViewDelegate {
 
         let form = NSView()
         form.wantsLayer = true
-        form.layer?.cornerRadius = 12
+        form.layer?.cornerRadius = 20
         form.layer?.borderWidth = 1
         form.layer?.setAppearanceBorder(theme.sep)
         form.layer?.setAppearanceBackground(theme.card)
@@ -591,7 +591,7 @@ final class SupportChatView: NSView, NSTextViewDelegate {
     private func makeComposer() -> NSView {
         let card = NSView()
         card.wantsLayer = true
-        card.layer?.cornerRadius = 12
+        card.layer?.cornerRadius = 20
         card.layer?.borderWidth = 1
         card.layer?.setAppearanceBorder(theme.sep)
         card.layer?.setAppearanceBackground(theme.card)
@@ -633,7 +633,7 @@ final class SupportChatView: NSView, NSTextViewDelegate {
     private func makeClosedBar() -> NSView {
         let bar = NSView()
         bar.wantsLayer = true
-        bar.layer?.cornerRadius = 12
+        bar.layer?.cornerRadius = 20
         bar.layer?.setAppearanceBackground(theme.cardAlt)
         let text = label("这个工单已结束，不能再回复。还有问题可以提交新工单。", size: 13, color: theme.text2)
         text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -1052,13 +1052,13 @@ final class SupportChatView: NSView, NSTextViewDelegate {
         stack.alignment = .leading
         stack.spacing = 4
         if let eyebrow {
-            let e = label(eyebrow, size: 11, weight: .medium, color: theme.text3)
+            let e = label(eyebrow, size: 10.5, weight: .semibold, color: theme.accent)
             stack.addArrangedSubview(e)
-            stack.setCustomSpacing(2, after: e)
+            stack.setCustomSpacing(8, after: e)
         }
-        let t = label(title, size: 28, weight: .semibold, color: theme.text)
+        let t = label(title, size: 30, weight: .semibold, color: theme.text)
         stack.addArrangedSubview(t)
-        stack.setCustomSpacing(6, after: t)
+        stack.setCustomSpacing(8, after: t)
         let s = label(sub, size: 13, color: theme.text2)
         s.maximumNumberOfLines = 0
         stack.addArrangedSubview(s)
@@ -1166,7 +1166,7 @@ final class SupportClickableCard: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
-        layer?.cornerRadius = 12
+        layer?.cornerRadius = 20
         layer?.borderWidth = 1
         layer?.setAppearanceBorder(theme.sep)
         layer?.setAppearanceBackground(normal)

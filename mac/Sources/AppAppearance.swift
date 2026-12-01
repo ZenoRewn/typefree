@@ -2,10 +2,9 @@ import AppKit
 import QuartzCore
 import ObjectiveC
 
-/// 配色「系统原生灰 · macOS 风」（2026-06 定稿）：浅色为正式配色，值不要动。
-/// 深色只给主窗口（设置窗）用，由「设置 → 外观」控制（见 MainWindowAppearance）；
-/// App 其余部分仍锁浅色（AppDelegate 里 NSApp.appearance = .aqua）。
-/// 2026-09-11：Codex 曾把这里换成「曜石银白」，Ray 不认可，已恢复原值。
+/// Typcho semantic colors: quiet content surfaces with violet / blue accents.
+/// Glass is reserved for navigation; reading and editing surfaces stay opaque.
+/// Author: Zeno Ren. MainWindowAppearance preserves the user's appearance choice.
 struct VPTheme {
     let bg: NSColor
     let card: NSColor
@@ -35,47 +34,46 @@ struct VPTheme {
     }
 
     static let light = VPTheme(
-        bg: hex(0xFFFFFF),
+        bg: hex(0xF5F6FA),
         card: hex(0xFFFFFF),
-        cardAlt: hex(0xF4F4F5),
+        cardAlt: hex(0xEEF0F6),
         answerBackground: hex(0xFFFFFF),
-        text: hex(0x111113),
-        text2: hex(0x3F3F43),
-        text3: hex(0x6E6E73),
+        text: hex(0x202137),
+        text2: hex(0x4D5268),
+        text3: hex(0x686E83),
         sep: NSColor(red: 0, green: 0, blue: 0, alpha: 0.08),
-        accent: hex(0x111113),
-        accentSoft: hex(0xF2F2F3),
+        accent: hex(0x6552BB),
+        accentSoft: hex(0xEDE8F8),
         onAccent: hex(0xFFFFFF),
         segSelBg: hex(0xFFFFFF),
         danger: hex(0xC24545),
         ok: hex(0x2E8762),
-        sidebarBg: hex(0xFFFFFF),
-        sidebarSel: hex(0xF2F2F3),
-        sidebarHover: NSColor.white.withAlphaComponent(0.25),
-        link: NSColor.linkColor
+        sidebarBg: hex(0xF2F2F8),
+        sidebarSel: hex(0xE5DFF5),
+        sidebarHover: hex(0x6552BB).withAlphaComponent(0.06),
+        link: hex(0x0969AD)
     )
 
-    /// 夜间配色「原生深灰」（2026-09-11，样板 mockups/dark-mode-options.html）：底色同 macOS 自带窗口 #1E1E1E，
-    /// 卡片亮一档、边框看得清；三档文字用苹果系统灰，和浅色一样深浅分明。主按钮/开关反过来（亮底深字）。
+    /// Night surfaces retain contrast without making every card a glass layer.
     static let dark = VPTheme(
-        bg: hex(0x1E1E1E),
-        card: hex(0x282828),
-        cardAlt: hex(0x323232),
-        answerBackground: hex(0x282828),
+        bg: hex(0x181A23),
+        card: hex(0x232632),
+        cardAlt: hex(0x2D3140),
+        answerBackground: hex(0x232632),
         text: hex(0xF5F5F7),
-        text2: hex(0xD1D1D6),
-        text3: hex(0x8E8E93),
+        text2: hex(0xCDD1E0),
+        text3: hex(0xA2ABC0),
         sep: NSColor(red: 1, green: 1, blue: 1, alpha: 0.10),
-        accent: hex(0xF5F5F7),
-        accentSoft: hex(0x323232),
-        onAccent: hex(0x1E1E1E),
-        segSelBg: hex(0x4A4A4C),
+        accent: hex(0xC6B5F4),
+        accentSoft: hex(0x39314E),
+        onAccent: hex(0x241A3C),
+        segSelBg: hex(0x454459),
         danger: hex(0xF07575),
         ok: hex(0x4CC38A),
-        sidebarBg: hex(0x1E1E1E),
-        sidebarSel: NSColor(red: 1, green: 1, blue: 1, alpha: 0.08),
-        sidebarHover: hex(0x1E1E1E).withAlphaComponent(0.25),   // 同浅色：悬停不显色
-        link: NSColor.linkColor
+        sidebarBg: hex(0x20222D),
+        sidebarSel: hex(0x403653),
+        sidebarHover: NSColor.white.withAlphaComponent(0.05),
+        link: hex(0x91CCF1)
     )
 
     /// AppKit 控件持有动态 NSColor，不因系统切换而重建页面、丢失输入或焦点。
@@ -251,5 +249,106 @@ class AppearanceObservingView: NSView {
             refreshView(self)
             CATransaction.commit()
         }
+    }
+}
+
+/// Native navigation material on current macOS, with a macOS 14 fallback.
+/// The same content view survives accessibility changes, preserving focus/state.
+final class TypchoNavigationSurface: AppearanceObservingView {
+    private let body: NSView
+    private var material: NSView?
+    private var displayObserver: NSObjectProtocol?
+
+    init(content: NSView) {
+        body = content
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 24
+        layer?.cornerCurve = .continuous
+        rebuildMaterial()
+        displayObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in self?.rebuildMaterial() }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let displayObserver { NSWorkspace.shared.notificationCenter.removeObserver(displayObserver) }
+    }
+
+    private func rebuildMaterial() {
+        body.removeFromSuperview()
+        material?.removeFromSuperview()
+        let surface: NSView
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
+            surface = NSView()
+            surface.wantsLayer = true
+            surface.layer?.setAppearanceBackground(VPTheme.automatic.sidebarBg)
+            surface.layer?.cornerRadius = 24
+            surface.addSubview(body)
+        } else if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView()
+            glass.style = .regular
+            glass.cornerRadius = 24
+            glass.contentView = body
+            surface = glass
+        } else {
+            let vibrancy = NSVisualEffectView()
+            vibrancy.material = .sidebar
+            vibrancy.blendingMode = .withinWindow
+            vibrancy.state = .active
+            vibrancy.wantsLayer = true
+            vibrancy.layer?.cornerRadius = 24
+            vibrancy.layer?.masksToBounds = true
+            vibrancy.addSubview(body)
+            surface = vibrancy
+        }
+        surface.translatesAutoresizingMaskIntoConstraints = false
+        body.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(surface)
+        NSLayoutConstraint.activate([
+            surface.leadingAnchor.constraint(equalTo: leadingAnchor),
+            surface.trailingAnchor.constraint(equalTo: trailingAnchor),
+            surface.topAnchor.constraint(equalTo: topAnchor),
+            surface.bottomAnchor.constraint(equalTo: bottomAnchor),
+            body.leadingAnchor.constraint(equalTo: surface.leadingAnchor),
+            body.trailingAnchor.constraint(equalTo: surface.trailingAnchor),
+            body.topAnchor.constraint(equalTo: surface.topAnchor),
+            body.bottomAnchor.constraint(equalTo: surface.bottomAnchor),
+        ])
+        material = surface
+        refreshAppearance()
+    }
+}
+
+/// A restrained tint on the primary voice action, separate from glass navigation.
+final class TypchoVoiceSurface: AppearanceObservingView {
+    private let tint = CAGradientLayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        tint.startPoint = CGPoint(x: 0, y: 1)
+        tint.endPoint = CGPoint(x: 1, y: 0)
+        tint.cornerRadius = 20
+        tint.cornerCurve = .continuous
+        tint.setAppearanceGradient([
+            VPTheme.automatic.accentSoft,
+            VPTheme.adaptive(light: NSColor(srgbRed: 0.90, green: 0.95, blue: 0.99, alpha: 1),
+                             dark: NSColor(srgbRed: 0.10, green: 0.18, blue: 0.25, alpha: 1)),
+        ])
+        layer?.addSublayer(tint)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        tint.frame = bounds
+        CATransaction.commit()
     }
 }

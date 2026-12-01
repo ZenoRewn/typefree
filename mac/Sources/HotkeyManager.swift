@@ -27,6 +27,8 @@ enum RecordingHotkeyBehavior {
 
 enum RecordingHotkeyModifier: String, CaseIterable {
     case option
+    case commandOption
+    case shiftOption
     case command
     case control
     case shift
@@ -34,15 +36,22 @@ enum RecordingHotkeyModifier: String, CaseIterable {
     case rightCommand
 
     static let configKey = "recording_hotkey_modifier"
+    static let recommended: [RecordingHotkeyModifier] = [.option, .commandOption, .shiftOption]
 
     static var current: RecordingHotkeyModifier {
-        let raw = VoicePolishConfig.shared.string(forKey: configKey) ?? RecordingHotkeyModifier.option.rawValue
+        load(config: .shared)
+    }
+
+    static func load(config: VoicePolishConfig) -> RecordingHotkeyModifier {
+        let raw = config.string(forKey: configKey) ?? RecordingHotkeyModifier.option.rawValue
         return RecordingHotkeyModifier(rawValue: raw) ?? .option
     }
 
     var displayName: String {
         switch self {
         case .option: return "Option"
+        case .commandOption: return "Command+Option"
+        case .shiftOption: return "Shift+Option"
         case .command: return "Command"
         case .control: return "Control"
         case .shift: return "Shift"
@@ -54,6 +63,8 @@ enum RecordingHotkeyModifier: String, CaseIterable {
     var symbol: String {
         switch self {
         case .option: return "⌥"
+        case .commandOption: return "⌘⌥"
+        case .shiftOption: return "⇧⌥"
         case .command, .rightCommand: return "⌘"
         case .control: return "⌃"
         case .shift: return "⇧"
@@ -68,6 +79,7 @@ enum RecordingHotkeyModifier: String, CaseIterable {
     var symbolName: String {
         switch self {
         case .option: return "option"
+        case .commandOption, .shiftOption: return "keyboard"
         case .command, .rightCommand: return "command"
         case .control: return "control"
         case .shift: return "shift"
@@ -78,6 +90,8 @@ enum RecordingHotkeyModifier: String, CaseIterable {
     var eventFlag: NSEvent.ModifierFlags {
         switch self {
         case .option: return .option
+        case .commandOption: return [.command, .option]
+        case .shiftOption: return [.shift, .option]
         case .command, .rightCommand: return .command
         case .control: return .control
         case .shift: return .shift
@@ -88,6 +102,8 @@ enum RecordingHotkeyModifier: String, CaseIterable {
     var cgFlag: CGEventFlags {
         switch self {
         case .option: return .maskAlternate
+        case .commandOption: return [.maskCommand, .maskAlternate]
+        case .shiftOption: return [.maskShift, .maskAlternate]
         case .command, .rightCommand: return .maskCommand
         case .control: return .maskControl
         case .shift: return .maskShift
@@ -96,7 +112,18 @@ enum RecordingHotkeyModifier: String, CaseIterable {
     }
 
     func matches(_ event: NSEvent) -> Bool {
-        guard event.modifierFlags.contains(eventFlag) else { return false }
+        guard RecordingHotkeyCustomShortcut.normalized(event.modifierFlags) == eventFlag else { return false }
+        // Ignore unrelated flag changes (e.g. releasing Shift while Option is held).
+        let changedFlag: NSEvent.ModifierFlags
+        switch event.keyCode {
+        case 58, 61: changedFlag = .option
+        case 54, 55: changedFlag = .command
+        case 56, 60: changedFlag = .shift
+        case 59, 62: changedFlag = .control
+        case 63: changedFlag = .function
+        default: return false
+        }
+        guard eventFlag.contains(changedFlag) else { return false }
         if self == .rightCommand {
             return event.keyCode == 54 || Self.currentPhysicalKeyCode() == 54
         }
@@ -105,6 +132,9 @@ enum RecordingHotkeyModifier: String, CaseIterable {
 
     static func capture(from event: NSEvent) -> RecordingHotkeyModifier? {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        for preset in recommended where flags == preset.eventFlag {
+            return preset
+        }
         let allowed: [(NSEvent.ModifierFlags, RecordingHotkeyModifier)] = [
             (.option, .option),
             (.command, event.keyCode == 54 ? .rightCommand : .command),
@@ -162,7 +192,10 @@ struct RecordingHotkeyCustomShortcut: Equatable {
     }
 
     static var saved: RecordingHotkeyCustomShortcut? {
-        let config = VoicePolishConfig.shared
+        load(config: .shared)
+    }
+
+    static func load(config: VoicePolishConfig) -> RecordingHotkeyCustomShortcut? {
         guard let keyCodeRaw = config.string(forKey: keyCodeConfigKey),
               let keyCode = UInt16(keyCodeRaw),
               let modifiersRaw = config.string(forKey: modifiersConfigKey),
@@ -175,8 +208,7 @@ struct RecordingHotkeyCustomShortcut: Equatable {
         )
     }
 
-    static func save(_ shortcut: RecordingHotkeyCustomShortcut) {
-        let config = VoicePolishConfig.shared
+    static func save(_ shortcut: RecordingHotkeyCustomShortcut, config: VoicePolishConfig = .shared) {
         config.save(value: String(shortcut.keyCode), forKey: keyCodeConfigKey)
         config.save(value: String(shortcut.modifiers.rawValue), forKey: modifiersConfigKey)
         config.save(value: shortcut.keyDisplay, forKey: keyDisplayConfigKey)
@@ -236,11 +268,15 @@ enum RecordingHotkeyShortcut {
     static let modeConfigKey = "recording_hotkey_mode"
 
     static var current: RecordingHotkeyShortcut {
-        if VoicePolishConfig.shared.string(forKey: modeConfigKey) == "custom",
-           let custom = RecordingHotkeyCustomShortcut.saved {
+        load(config: .shared)
+    }
+
+    static func load(config: VoicePolishConfig) -> RecordingHotkeyShortcut {
+        if config.string(forKey: modeConfigKey) == "custom",
+           let custom = RecordingHotkeyCustomShortcut.load(config: config) {
             return .custom(custom)
         }
-        return .modifier(RecordingHotkeyModifier.current)
+        return .modifier(RecordingHotkeyModifier.load(config: config))
     }
 
     var displayName: String {
@@ -257,10 +293,8 @@ enum RecordingHotkeyShortcut {
         }
     }
 
-    static func useModifier(_ modifier: RecordingHotkeyModifier) {
-        let config = VoicePolishConfig.shared
-        config.save(value: "modifier", forKey: modeConfigKey)
-        config.save(value: modifier.rawValue, forKey: RecordingHotkeyModifier.configKey)
+    static func useModifier(_ modifier: RecordingHotkeyModifier, config: VoicePolishConfig = .shared) {
+        config.save(values: [modeConfigKey: "modifier", RecordingHotkeyModifier.configKey: modifier.rawValue])
     }
 
     static func useCustom(_ shortcut: RecordingHotkeyCustomShortcut) {
@@ -294,13 +328,15 @@ class HotkeyManager {
     private let onStart: () -> Bool
     private let onStop: () -> Void
     private let isRecording: () -> Bool
+    private let config: VoicePolishConfig
+    private let shortcutPressed: ((RecordingHotkeyShortcut) -> Bool)?
 
     private var lastEventTime: TimeInterval = 0
     private var lastProcessedModifierDown = false   // 上一次「已处理」事件的方向，用于只去重同方向的重复
     private var lastShortcutEventTime: TimeInterval = 0
     private var lastProcessedShortcutDown = false
-    private var configuredShortcut = RecordingHotkeyShortcut.current
-    private var tapToggleEnabled = RecordingHotkeyBehavior.isTapToggleEnabled
+    private var configuredShortcut: RecordingHotkeyShortcut
+    private var tapToggleEnabled: Bool
     private var wasModifierDown = false
     private var gestureState: RecordingGestureState = .idle
     private var pendingStopWorkItem: DispatchWorkItem?
@@ -320,12 +356,20 @@ class HotkeyManager {
     init(
         onStart: @escaping () -> Bool,
         onStop: @escaping () -> Void,
-        isRecording: @escaping () -> Bool
+        isRecording: @escaping () -> Bool,
+        config: VoicePolishConfig = .shared,
+        listenToEvents: Bool = true,
+        shortcutPressed: ((RecordingHotkeyShortcut) -> Bool)? = nil
     ) {
         self.onStart = onStart
         self.onStop = onStop
         self.isRecording = isRecording
-        startListening()
+        self.config = config
+        self.shortcutPressed = shortcutPressed
+        configuredShortcut = RecordingHotkeyShortcut.load(config: config)
+        tapToggleEnabled = config.bool(forKey: RecordingHotkeyBehavior.tapToggleConfigKey,
+                                       defaultValue: RecordingHotkeyBehavior.defaultTapToggleEnabled)
+        if listenToEvents { startListening() }
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(hotkeyDidChange),
@@ -374,10 +418,14 @@ class HotkeyManager {
         }
     }
 
-    private func handleFlagsChanged(_ event: NSEvent) {
+    func handleFlagsChanged(_ event: NSEvent) {
         guard case .modifier(let configuredModifier) = configuredShortcut else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        let modifierDown = configuredModifier.matches(event)
+        // Start only on the selected combination. While held, extra modifiers do not
+        // look like a release; releasing either required modifier ends the gesture.
+        let modifierDown = wasModifierDown
+            ? event.modifierFlags.contains(configuredModifier.eventFlag)
+            : configuredModifier.matches(event)
 
         // 去重：全局 + 本地两个监听器会对「同一次」按下/松手各报一次，丢掉 50ms 内的重复。
         // 关键：只丢「同方向」的重复（都按下、或都松手）。绝不能只按时间一刀切——否则
@@ -520,6 +568,9 @@ class HotkeyManager {
     }
 
     private func confirmModifierRelease() {
+        // A combination produces one event per key release. Keep the first release
+        // time so the second key cannot turn a short tap into a hold.
+        guard releaseObservedAt == nil else { return }
         pendingStopWorkItem?.cancel()
         // 立即记下真实松手时刻（早于 0.08s 防抖确认）。用于按真实时长判定单击/长按，
         // 并在确认窗口内压制 hold 升级（见 scheduleHoldPromotion 的 releaseObservedAt 守卫）。
@@ -576,8 +627,12 @@ class HotkeyManager {
     }
 
     private func isConfiguredHotkeyCurrentlyPressed() -> Bool {
+        if let shortcutPressed { return shortcutPressed(configuredShortcut) }
         switch configuredShortcut {
         case .modifier(let modifier):
+            if modifier == .rightCommand {
+                return CGEventSource.keyState(.combinedSessionState, key: 54)
+            }
             return CGEventSource.flagsState(.combinedSessionState).contains(modifier.cgFlag)
         case .custom(let shortcut):
             return CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(shortcut.keyCode))
@@ -589,8 +644,11 @@ class HotkeyManager {
         pendingStopWorkItem = nil
         holdPromotionWorkItem?.cancel()
         holdPromotionWorkItem = nil
-        configuredShortcut = RecordingHotkeyShortcut.current
-        tapToggleEnabled = RecordingHotkeyBehavior.isTapToggleEnabled
+        configuredShortcut = RecordingHotkeyShortcut.load(config: config)
+        tapToggleEnabled = config.bool(forKey: RecordingHotkeyBehavior.tapToggleConfigKey,
+                                       defaultValue: RecordingHotkeyBehavior.defaultTapToggleEnabled)
+        lastEventTime = 0
+        lastShortcutEventTime = 0
         wasModifierDown = isConfiguredHotkeyCurrentlyPressed()
         gestureState = .idle
         releaseObservedAt = nil

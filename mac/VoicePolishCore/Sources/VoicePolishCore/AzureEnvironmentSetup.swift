@@ -14,7 +14,10 @@ public enum AzureEnvironmentSetup {
         }
         let endpoint = try required("AZURE_OPENAI_ENDPOINT")
         _ = try AzureEndpoint.url(endpoint, path: "/openai/v1/chat/completions")
-        let key = try required("AZURE_OPENAI_API_KEY")
+        let auth = optional("TYPEFREE_AZURE_AUTH") ?? "api_key"
+        guard ["api_key", "azure_cli"].contains(auth) else { throw AzureServiceError.configuration("TYPEFREE_AZURE_AUTH 必须是 api_key 或 azure_cli") }
+        let entra = auth == "azure_cli"
+        let key = entra ? nil : try required("AZURE_OPENAI_API_KEY")
         guard let deployment = optional("AZURE_OPENAI_DEPLOYMENT_NAME", "AZURE_OPENAI_DEPLOYMENT") else {
             throw AzureServiceError.configuration("环境变量缺少 AZURE_OPENAI_DEPLOYMENT_NAME")
         }
@@ -35,7 +38,11 @@ public enum AzureEnvironmentSetup {
             throw AzureServiceError.configuration("AZURE_SPEECH_REGION 格式无效")
         }
         let speechEndpoint = optional("AZURE_SPEECH_ENDPOINT") ?? region.map { "https://\($0).api.cognitive.microsoft.com" }
-        if kind != .openAI, speechKey == nil || speechEndpoint == nil {
+        if entra, region != nil, optional("AZURE_SPEECH_ENDPOINT") == nil {
+            // Entra ID tokens are rejected by regional endpoints; a custom subdomain is required.
+            throw AzureServiceError.configuration("Entra ID 认证需要 AZURE_SPEECH_ENDPOINT 自定义子域名，不能只提供 REGION")
+        }
+        if kind != .openAI, (!entra && speechKey == nil) || speechEndpoint == nil {
             throw AzureServiceError.configuration("请提供 AZURE_SPEECH_KEY 和 AZURE_SPEECH_ENDPOINT（或 REGION）")
         }
         if let speechEndpoint {
@@ -43,10 +50,12 @@ public enum AzureEnvironmentSetup {
             values["azure_speech_endpoint"] = speechEndpoint
         }
         // Complete validation before changing any saved values or selected route.
-        guard config.saveSecret(key, forKey: "azure_openai_api_key") else {
+        values["azure_auth_mode"] = auth
+        if let tenant = optional("AZURE_TENANT_ID") { values["azure_tenant_id"] = tenant }
+        if let key, !config.saveSecret(key, forKey: "azure_openai_api_key") {
             throw AzureServiceError.configuration("Azure OpenAI Key 保存到钥匙串失败")
         }
-        if let speechKey, !config.saveSecret(speechKey, forKey: "azure_speech_api_key") {
+        if !entra, let speechKey, !config.saveSecret(speechKey, forKey: "azure_speech_api_key") {
             throw AzureServiceError.configuration("Azure Speech Key 保存到钥匙串失败")
         }
         config.save(values: values)

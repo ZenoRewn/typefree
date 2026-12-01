@@ -27,8 +27,11 @@ public enum AzureServiceError: LocalizedError {
         case .http(let status, let code, let requestID, _):
             let message: String
             switch status {
-            case 401: message = "Azure Key 无效，或与资源 endpoint 不匹配"
-            case 403: message = "Azure 拒绝访问，请检查权限、网络规则或服务是否开通"
+            case 400 where code == "unsupported_transcript_mode":
+                message = "当前 Azure MAI 服务不支持所选转写风格，请在「模型 → MAI 转写风格」选择「逐字保留」后重试；口头语可由语音优化清理"
+            case 400: message = "Azure 请求参数不被服务接受（HTTP 400），请检查所选模型、转写风格和语言提示"
+            case 401: message = "Azure Key 或 Entra ID 令牌无效，或与资源 endpoint 不匹配（Entra ID 需使用自定义子域名 endpoint）"
+            case 403: message = "Azure 拒绝访问，请检查 RBAC 角色（如 Cognitive Services User）、网络规则或服务是否开通"
             case 404: message = "Azure endpoint 或部署名称不存在"
             case 408: message = "Azure 处理超时"
             case 413: message = "音频超过 Azure 接口大小限制，请分段录音"
@@ -64,13 +67,13 @@ public enum AzureEndpoint {
 
 struct AzureTextConfiguration {
     let url: URL
-    let key: String
+    let auth: AzureAuth
     let deployment: String
     let reasoning: Bool
 
     init(config: VoicePolishConfig, task: TextGenerationTask) throws {
         url = try AzureEndpoint.url(config.string(forKey: "azure_openai_endpoint") ?? "", path: "/openai/v1/chat/completions")
-        key = try AzureConfiguration.required(config, "azure_openai_api_key", "Azure OpenAI API Key", env: "AZURE_OPENAI_API_KEY")
+        auth = try AzureAuth.resolve(config, keyName: "azure_openai_api_key", label: "Azure OpenAI API Key", env: "AZURE_OPENAI_API_KEY")
         let askDeployment = config.string(forKey: "azure_openai_ask_deployment")
         deployment = task == .answer && askDeployment != nil ? askDeployment! :
             try AzureConfiguration.required(config, "azure_openai_deployment", "Azure 文本部署名称")
@@ -80,6 +83,9 @@ struct AzureTextConfiguration {
 }
 
 enum AzureConfiguration {
+    /// Injection point for tests; production reuses one cached CLI provider per tenant.
+    static var tokenProvider: (String?) -> AzureTokenProviding = AzureCLITokenProvider.shared
+
     static func required(_ config: VoicePolishConfig, _ key: String, _ label: String, env: String? = nil) throws -> String {
         guard let value = config.string(forKey: key, envKey: env)?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
             throw AzureServiceError.configuration("请在模型设置中填写\(label)")
@@ -87,13 +93,13 @@ enum AzureConfiguration {
         return value
     }
 
-    static func speech(config: VoicePolishConfig, kind: AzureASRKind) throws -> (url: URL, key: String, deployment: String?) {
+    static func speech(config: VoicePolishConfig, kind: AzureASRKind) throws -> (url: URL, auth: AzureAuth, deployment: String?) {
         if kind == .openAI {
             return (try AzureEndpoint.url(config.string(forKey: "azure_openai_endpoint") ?? "", path: "/openai/v1/audio/transcriptions"),
-                    try required(config, "azure_openai_api_key", "Azure OpenAI API Key", env: "AZURE_OPENAI_API_KEY"),
+                    try AzureAuth.resolve(config, keyName: "azure_openai_api_key", label: "Azure OpenAI API Key", env: "AZURE_OPENAI_API_KEY"),
                     try required(config, "azure_openai_transcription_deployment", "Azure 语音转写部署名称"))
         }
         return (try AzureEndpoint.url(config.string(forKey: "azure_speech_endpoint") ?? "", path: "/speechtotext/transcriptions:transcribe", apiVersion: "2025-10-15"),
-                try required(config, "azure_speech_api_key", "Azure Speech API Key", env: "AZURE_SPEECH_API_KEY"), nil)
+                try AzureAuth.resolve(config, keyName: "azure_speech_api_key", label: "Azure Speech API Key", env: "AZURE_SPEECH_API_KEY"), nil)
     }
 }

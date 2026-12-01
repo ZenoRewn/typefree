@@ -1,99 +1,31 @@
-<p align="center">
-  <img src="readme-assets/icon.png" width="96" height="96" alt="Typefree">
-</p>
+<p align="center"><img src="mac/Resources/TypchoMark.png" width="112" height="112" alt="Typcho"></p>
+<h1 align="center">Typcho</h1>
+<p align="center">让想法，自然成文。<br>Author: Zeno Ren</p>
 
-<h1 align="center">Typefree</h1>
+Typcho 是原生 macOS 语音输入应用：按住快捷键或鼠标说话，松开后识别、整理并输入到光标处。支持语音翻译、快速问答、个人词库与本地加密历史。
 
-<p align="center"><b>macOS 上的 AI 语音输入：按住说话，松手时文字已经整理好、进了光标处。</b></p>
+当前版本：**3.1.0 / Build 31000**。新增 MAI 与 Speech Fast 自动主备恢复、切换记录及独立备用连接测试；[版本说明](mac/docs/ASR-FAILOVER-3.1.0.md)。
 
-<p align="center">
-  <a href="https://github.com/kdsz001/typefree/releases/latest"><img src="https://img.shields.io/github/v/release/kdsz001/typefree?label=%E6%9C%80%E6%96%B0%E7%89%88&color=1d1d1f" alt="最新版"></a>
-  <a href="mac/LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-1d1d1f" alt="GPL-3.0"></a>
-  <img src="https://img.shields.io/badge/macOS-14%2B-1d1d1f" alt="macOS 14+">
-</p>
+本项目基于 [Typefree](https://github.com/kdsz001/typefree) 的 GPL-3.0 代码，加入 Azure 直连、输入投递保护与新的 Typcho 界面。保留上游作者的代码归属与 [许可证](mac/LICENSE)。上游 Typefree 商标、图标及官网内容不作为 Typcho 的品牌素材；[原上游说明](mac/docs/upstream/README.md) 留作来源记录。
 
-<p align="center">
-  <a href="https://github.com/kdsz001/typefree/releases/latest/download/Typefree.dmg"><b>下载 Mac 版</b></a> ·
-  <a href="https://typefree.app">官网</a> ·
-  <a href="https://typefree.app/setup-guide.html">API Key 配置教程</a> ·
-  <a href="README.en.md">English</a>
-</p>
+## 界面与品牌
 
-<p align="center">
-  <img src="readme-assets/zh-mouse.gif" width="768" alt="在输入框里按住鼠标说话，松开后整理好的文字自动输入；向下拖锁定，拖远取消">
-</p>
+- 原生 Glass 侧栏、实底内容卡片、统一的紫蓝强调色，支持浅色、深色和跟随系统。
+- macOS 26+ 使用 `NSGlassEffectView`；macOS 14–15 使用系统材质；降低透明度时使用实底。
+- 保留菜单栏模式、最近转写、鼠标长按和右上滑动翻译。
+- 在「设置 → 快捷键 → 开始录音快捷键」选择 Option（默认）、Command+Option 或 Shift+Option，立即生效并自动保存；首页也可切换。
+- 图标方案由 Azure OpenAI `gpt-image-2.5-flare` 生成；原始图片、提示词及对比图在 [output/imagegen](output/imagegen)。
+- 参考 macOS 27 / iOS 27 的设计语言；当前交付为 macOS，尚未实现 iOS 应用。
 
-## 它做什么
+## 开发与构建
 
-在任何 App 的输入框里，按住快捷键或鼠标左键说话。松手后，识别出的口语会被 AI 去掉「嗯、啊、那个」，理顺句子、加上标点和分段，然后直接输入到光标处。说一句是一句，不用再改。
-
-- **说话变文字**：识别 + AI 整理一步到位，微信、备忘录、浏览器、代码编辑器都能用
-- **鼠标长按说话**：不想按快捷键，就在输入框里按住鼠标；说一半想松手，向下拖一点锁定；不想要了，拖远取消
-- **随时问 AI**：在空白处按住鼠标说出问题，回答出现在屏幕右上角，可追问、可固定
-- **语音翻译**：说完正文，结尾加一句「用英文」，这句直接输入成英文；日文、韩文同理
-- **越用越准**：识别错的人名、产品名，你改过一次，下次自动认对；常用词也可以加进词库
-- **历史记录**：所有输入在本机加密保存，可导出，保留多久自己定
-- **多家模型**：识别用火山引擎，整理用通义千问，模型按质量和速度自动选
-
-## 三种用法
-
-| | 怎么开始 | 费用 |
-|---|---|---|
-| **免费试用** | [下载 DMG](https://github.com/kdsz001/typefree/releases/latest/download/Typefree.dmg)，装好就能用，不用配任何东西 | 7 天免费，由作者承担 |
-| **自带 Key** | 在「设置 → 模型」填入你自己的 API Key（[教程](https://typefree.app/setup-guide.html)，几分钟） | **永久免费，不限字数**；费用走你自己的账户 |
-| **会员** | 不想申请 Key，就开通会员，识别、整理、问 AI 全包 | ¥188 / 年 |
-
-试用和会员通道只在官方签名版（官网 / Releases 的 DMG）里可用。自己从源码编译的版本没有这两条通道，装好后填入自己的 Key 即可，功能完全一样。
-
-## 随时问 AI
-
-<p align="center">
-  <img src="readme-assets/zh-ask.gif" width="768" alt="在空白处按住鼠标提问，回答出现在右上角；按住面板追问；点外面收起">
-</p>
-
-看到不懂的，不用切窗口、不用复制，在空白处按住鼠标问一句。按住回答面板可以接着问；点面板外面它会缩成一行、几秒后消失，想留住就点图钉。
-
-## 语音翻译
-
-<p align="center">
-  <img src="readme-assets/zh-translate.gif" width="768" alt="说完正文，结尾加一句「用英文」，这句直接输入成英文">
-</p>
-
-口令是程序规则识别的，不靠模型猜：默认支持英文、日文、韩文、中文，法语、德语、西班牙语可以在「探索」页打开。也可以固定一种输出语言，不用每次说口令。
-
-## 隐私
-
-- API Key 只保存在本机钥匙串，不上传
-- 自带 Key 时，音频直接发给你选的模型厂商，不经过作者的服务器
-- 试用和会员通道经作者的服务器转发，只转发、不保存音频和文字
-- 历史记录在本机加密存储
-
-完整说明见 [隐私政策](https://typefree.app/privacy.html)。
-
-## 从源码构建
-
-要求 macOS 14+、Xcode 26.3。
+要求 macOS 14+，Xcode 26+（本次验证使用 Xcode 27）。
 
 ```bash
-git clone https://github.com/kdsz001/typefree.git
-cd typefree/mac
-./build.sh                      # 产物在 dist/
-bash scripts/install_app.sh     # 安装到 /Applications
+swift test --package-path mac/VoicePolishCore
+TYPCHO_DEVELOPMENT_TEAM=你的个人TeamID bash mac/build.sh
 ```
 
-细节、目录说明和测试方法见 [mac/README.md](mac/README.md)。
+构建产物为 `mac/dist/Typcho Install.app`。安装脚本会保存旧包备份，不迁移或删除配置、钥匙串与历史。当前自用安装沿用 `ink.zeno.typefree.azure` 作为兼容标识；显示名称和可执行文件名为 Typcho。
 
-## 仓库结构
-
-- `mac/` — macOS App 完整源码（Swift，GPL-3.0）
-- 根目录 — 官网 [typefree.app](https://typefree.app)（GitHub Pages）
-
-## 许可与商标
-
-代码以 [GNU GPL-3.0](mac/LICENSE) 开源：可以自由使用、修改、再分发，但基于它的软件也必须以 GPL 开源。**「Typefree」名称、图标与官网内容不在开源许可范围内**，请勿用于你自己发布的版本，以免用户混淆。
-
-## 反馈
-
-- App 侧栏的「反馈」页可以直接和作者对话，能附截图
-- 或者提 [Issue](https://github.com/kdsz001/typefree/issues)：bug、想法、识别不准的例子都行
-- Pull Request 目前只接受小修，见 [CONTRIBUTING](mac/CONTRIBUTING.md)
+详细配置见 [Azure 使用指南](mac/docs/AZURE.md)，历史视觉改动见 [Typcho 视觉更新](mac/docs/TYPCHO-DESIGN-20260920.md)。

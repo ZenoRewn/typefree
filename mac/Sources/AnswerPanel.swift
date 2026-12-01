@@ -579,7 +579,7 @@ struct AnswerView: View {
     @State private var holdActive = false
     @State private var dragCancel = false
 
-    private let accent = Color(red: 0.25, green: 0.52, blue: 1.0)   // 与提问模式的蓝色光环同色
+    private let accent = Color(nsColor: VPTheme.automatic.accent)   // 与提问模式的蓝色光环同色
     private let cancelRed = Color(red: 1.0, green: 0.31, blue: 0.27)
 
     var body: some View {
@@ -587,7 +587,7 @@ struct AnswerView: View {
             if model.collapsed { chip } else { full }
         }
         // 在毛玻璃上再垫一层半透明底色：复杂背景下文字依然清晰（通知中心同款思路）
-        .background(Color(nsColor: .windowBackgroundColor).opacity(0.55))
+        .background(Color(nsColor: VPTheme.automatic.answerBackground).opacity(0.88))
         .contentShape(Rectangle())
         .gesture(holdGesture)
         // 续聊录音时的蓝光 / 待取消红光，与胶囊同款
@@ -759,7 +759,7 @@ struct TurnsView: View {
     @ObservedObject var model: AnswerModel
     /// 显示与离屏测高用同一个宽度，换行才一致
     let width: CGFloat
-    private let accent = Color(red: 0.25, green: 0.52, blue: 1.0)
+    private let accent = Color(nsColor: VPTheme.automatic.accent)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {

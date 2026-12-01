@@ -23,7 +23,7 @@ Author: Zeno Ren
 | Speech 资源地址 | `https://资源名.cognitiveservices.azure.com`；不是 Azure Portal 页面，也不是 Foundry 项目 URL |
 | Speech API Key | 与 Speech 资源匹配的 Key |
 | 语言提示 | 中英混说建议留空自动识别；MAI 单语言示例 `zh`、`en`，普通 Speech 示例 `zh-CN`、`en-US` |
-| MAI 转写风格 | 初次比较用 `verbatim`；`clean` 会清理口头语，需单独评估 |
+| MAI 转写风格 | 推荐 `verbatim`，口头语交给后续文本优化；3.1.0 开启自动恢复时，`clean` 被拒后会在本次录音改用 `verbatim`，不改写保存的首选设置 |
 
 GPT 文件转写与文本可以使用同一资源的不同部署。Speech Fast 与 MAI 共用 Speech 配置，但 MAI 需要支持该预览模型的区域。实际部署、配额和区域可用性以你的 Azure 资源为准。
 
@@ -37,7 +37,8 @@ GPT 文件转写与文本可以使用同一资源的不同部署。Speech Fast �
 - 文件转写使用 16 kHz 单声道 PCM WAV。GPT 单次文件最多 25 MB；超限会提示分段，不截断音频。
 - 边录边识别仍是按停顿提前提交文件片段；这不是 Azure Speech SDK／Realtime 的持续音频流。
 - Azure 分段并发默认 2，可通过非敏感配置 `azure_asr_max_concurrent` 调整为 1–5；1 会关闭并发分段。
-- HTTP 429、500、502、503、504 最多在同一地址重试一次，遵守 Retry-After，且受整个请求时间预算限制。401、403、404、网络中断和超时直接报告失败。
+- MAI / Speech Fast 默认开启自动恢复：已知风格不兼容先恢复逐字模式；HTTP 408、500、502、503、504、超时或不完整响应可在本次录音切换备用一次。401、403、404、429、未知 400、断网、音频错误及内容过滤直接报告，不切换。识别主备共用同一资源，不能覆盖区域或资源整体故障。
+- MAI / Speech Fast 的主备控制统一管理请求次数，不叠加 HTTP 层重试；每段及松手后的整批识别都有总预算。文本与 GPT 文件转写仍保留原有同址重试一次及 Retry-After 规则。
 - 流式文本必须收到正常结束事件；过滤、截断和中断不作为完整回答。整理失败仍按原有逻辑输出 ASR 原文并提示原因。
 - 英文分段保留词间空格。尾段失败不会静默返回前半段；尾段明确无语音时可合并上一段恢复一次，替换上一段结果以免重复。
 - 取消录音会取消在途 Azure 请求及等待中的重试，不会投递取消的结果。
@@ -45,6 +46,16 @@ GPT 文件转写与文本可以使用同一资源的不同部署。Speech Fast �
 - 自用构建停用 Sparkle 上游更新启动与安装入口，避免上游版本覆盖 Azure 改动。
 
 Key 配置名称为 `azure_openai_api_key` 和 `azure_speech_api_key`。启动时沿用原有 Keychain 迁移机制。开发进程也可读取 `AZURE_OPENAI_API_KEY`／`AZURE_SPEECH_API_KEY`，但从 Finder 启动的 App 通常不继承终端环境变量，推荐使用设置页。
+
+## Microsoft Entra ID 认证（复用本机 az login）
+
+设置页「Azure 连接 → 认证方式」选择「Microsoft Entra ID」后，不再需要 Key，请求改用 `Authorization: Bearer <token>`，scope 为 `https://cognitiveservices.azure.com/.default`。
+
+- 前提：已安装 Azure CLI 并执行 `az login`（多租户时可填写租户 ID，等价于 `--tenant`）。App 会依次查找 `PATH`、`/opt/homebrew/bin`、`/usr/local/bin` 中的 `az`。
+- 资源必须使用自定义子域名 endpoint（如 `https://资源名.cognitiveservices.azure.com`）；区域通用地址不接受 Entra 令牌。
+- 登录账号需要 RBAC 角色：Azure OpenAI 用 `Cognitive Services OpenAI User`，Speech/MAI 用 `Cognitive Services Speech User` 或 `Cognitive Services User`。
+- 令牌只缓存在内存中，过期前 5 分钟自动重新获取；App 不写入任何令牌文件。启用后可在资源上设置 `disableLocalAuth=true` 关闭 Key。
+- 环境变量引导：`TYPEFREE_AZURE_AUTH=azure_cli`（可选 `AZURE_TENANT_ID`），此时无需 `AZURE_OPENAI_API_KEY`／`AZURE_SPEECH_KEY`，但必须提供 `AZURE_SPEECH_ENDPOINT`。
 
 ## 构建与离线验证
 

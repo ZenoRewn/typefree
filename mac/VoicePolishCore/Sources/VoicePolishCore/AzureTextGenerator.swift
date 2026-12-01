@@ -22,14 +22,13 @@ public final class AzureTextGenerator: TextGenerating {
             if streaming { body["stream_options"] = ["include_usage": true] }
             var request = URLRequest(url: profile.url)
             request.httpMethod = "POST"
-            request.setValue(profile.key, forHTTPHeaderField: "api-key")
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue(streaming ? "text/event-stream" : "application/json", forHTTPHeaderField: "Accept")
             request.timeoutInterval = task == .answer ? 90 : 60
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
             let decoder = AzureChatStreamDecoder(onPartial: onPartial)
             let started = Date()
-            return transport.send(request, onData: streaming ? { decoder.append($0) } : nil) { result in
+            func finish(_ result: Result<AzureHTTPResponse, Error>) {
                 completion(result.flatMap { response in
                     Result {
                         let parsed = try streaming ? decoder.finish() : Self.parse(response.data)
@@ -38,6 +37,10 @@ public final class AzureTextGenerator: TextGenerating {
                     }
                 })
             }
+            let transport = self.transport
+            return profile.auth.send(request, keyHeader: "api-key",
+                                     using: { transport.send($0, onData: streaming ? { decoder.append($0) } : nil, completion: finish) },
+                                     failure: { finish(.failure($0)) })
         } catch { completion(.failure(error)); return nil }
     }
 

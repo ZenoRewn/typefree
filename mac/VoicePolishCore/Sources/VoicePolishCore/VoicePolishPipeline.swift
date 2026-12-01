@@ -32,21 +32,25 @@ public final class VoicePolishPipeline {
     private let aiPolisher: AIPolisher
     private let cloudTranscriber: CloudASRTranscriber
     private let omniTranscriber: OmniTranscriber
+    private let historyEnabled: Bool
 
     public init(
         aiPolisher: AIPolisher,
         cloudTranscriber: CloudASRTranscriber,
-        omniTranscriber: OmniTranscriber? = nil
+        omniTranscriber: OmniTranscriber? = nil,
+        historyEnabled: Bool = true
     ) {
         self.aiPolisher = aiPolisher
         self.cloudTranscriber = cloudTranscriber
         self.omniTranscriber = omniTranscriber ?? OmniTranscriber()
+        self.historyEnabled = historyEnabled
     }
 
     // MARK: - 主入口
 
     /// 处理录音样本，完成后通过 onStateChange 回调
-    public func process(samples: [Float], mode: ProcessingMode, processingStartedAt: Date? = nil) {
+    public func process(samples: [Float], mode: ProcessingMode, processingStartedAt: Date? = nil,
+                        languageOverride: OutputLanguage? = nil) {
         let pipelineStart = processingStartedAt ?? Date()
 
         guard !samples.isEmpty else {
@@ -59,12 +63,13 @@ public final class VoicePolishPipeline {
         log("Pipeline started: mode=\(mode.debugName), samples=\(samples.count) (\(String(format: "%.1f", Float(samples.count) / 16000.0))s)")
         onStateChange?(.transcribing(message: mode.transcriptionOverlayMessage))
 
-        transcribe(samples: samples, using: mode, pipelineStart: pipelineStart, entryID: entryID)
+        transcribe(samples: samples, using: mode, pipelineStart: pipelineStart, entryID: entryID, languageOverride: languageOverride)
     }
 
     /// 边录边发专用入口：识别已由外部（StreamingTranscriptionSession）完成，
     /// 这里只做后半段——润色 → 术语纠正 → 回灌 UI → 存音频/写日志，与 cloudOnly 路径完全一致。
-    public func processTranscribedText(_ rawText: String, samples: [Float], mode: ProcessingMode, processingStartedAt: Date? = nil) {
+    public func processTranscribedText(_ rawText: String, samples: [Float], mode: ProcessingMode, processingStartedAt: Date? = nil,
+                                       languageOverride: OutputLanguage? = nil) {
         let pipelineStart = processingStartedAt ?? Date()
         let entryID = UUID().uuidString
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -74,19 +79,20 @@ public final class VoicePolishPipeline {
             return
         }
         log("Streaming transcription done, chars=\(trimmed.count), entering polish")
-        handleCloudOnlyText(rawText, mode: mode, pipelineStart: pipelineStart, samples: samples, entryID: entryID)
+        handleCloudOnlyText(rawText, mode: mode, pipelineStart: pipelineStart, samples: samples, entryID: entryID, languageOverride: languageOverride)
     }
 
     /// Azure adapters have already exhausted their bounded retry. Do not re-upload
     /// the entire recording after an authentication/rate-limit/tail failure.
     public func processTranscriptionFailure(_ error: Error, samples: [Float], processingStartedAt: Date) {
+        log("Streaming ASR failed (version=\(cloudTranscriber.currentVersion().rawValue)): \(error.localizedDescription)")
         handleCloudFailure(error, samples: samples, version: cloudTranscriber.currentVersion(), triedVersions: [],
                            inPlaceRetried: true, mode: .cloudOnly, pipelineStart: processingStartedAt, entryID: UUID().uuidString)
     }
 
     // MARK: - 识别
 
-    private func transcribe(samples: [Float], using mode: ProcessingMode, pipelineStart: Date, entryID: String) {
+    private func transcribe(samples: [Float], using mode: ProcessingMode, pipelineStart: Date, entryID: String, languageOverride: OutputLanguage?) {
         if mode.usesOmniDirectAudio {
             omniTranscriber.debugLog = { [weak self] msg in self?.log(msg) }
             let omniStart = Date()
@@ -96,12 +102,12 @@ public final class VoicePolishPipeline {
                 switch result {
                 case .success(let text):
                     self.log(String(format: "Omni produced text in %.0f ms (total since stop %.0f ms)", elapsed * 1000, Date().timeIntervalSince(pipelineStart) * 1000))
-                    self.handleOmniText(text, pipelineStart: pipelineStart, samples: samples, entryID: entryID)
+                    self.handleOmniText(text, pipelineStart: pipelineStart, samples: samples, entryID: entryID, languageOverride: languageOverride)
                 case .failure(let error):
                     if case OmniTranscriber.OmniError.noAPIKey = error {
                         self.log("OmniTranscriber not configured, falling back to cloudOnly")
                         self.onStateChange?(.transcribing(message: ProcessingMode.cloudOnly.transcriptionOverlayMessage))
-                        self.transcribe(samples: samples, using: .cloudOnly, pipelineStart: pipelineStart, entryID: entryID)
+                        self.transcribe(samples: samples, using: .cloudOnly, pipelineStart: pipelineStart, entryID: entryID, languageOverride: languageOverride)
                         return
                     }
                     self.log("Omni failed in \(String(format: "%.1f", elapsed))s: \(error)")
@@ -116,7 +122,7 @@ public final class VoicePolishPipeline {
                         version: cloudTranscriber.currentVersion(),
                         triedVersions: [],
                         inPlaceRetried: false,
-                        mode: mode, pipelineStart: pipelineStart, entryID: entryID)
+                        mode: mode, pipelineStart: pipelineStart, entryID: entryID, languageOverride: languageOverride)
     }
 
     /// 用指定版本做云端识别，失败时按错误类型原地重试或切换到下一个版本。
@@ -126,7 +132,7 @@ public final class VoicePolishPipeline {
                                  inPlaceRetried: Bool,
                                  mode: ProcessingMode,
                                  pipelineStart: Date,
-                                 entryID: String) {
+                                 entryID: String, languageOverride: OutputLanguage?) {
         let transcribeStart = Date()
         log("Cloud ASR started (version=\(version.rawValue))")
         cloudTranscriber.transcribeAuto(samples: samples, version: version) { [weak self] result in
@@ -135,18 +141,18 @@ public final class VoicePolishPipeline {
             switch result {
             case .success(let rawText):
                 self.log(String(format: "Cloud ASR result (version=%@): chars=%d, took %.0f ms", version.rawValue, rawText.count, transcribeTime * 1000))
-                self.handleCloudOnlyText(rawText, mode: mode, pipelineStart: pipelineStart, samples: samples, entryID: entryID)
+                self.handleCloudOnlyText(rawText, mode: mode, pipelineStart: pipelineStart, samples: samples, entryID: entryID, languageOverride: languageOverride)
             case .failure(let error):
                 self.log("Cloud ASR failed in \(String(format: "%.1f", transcribeTime))s (version=\(version.rawValue)): \(error)")
                 self.handleCloudFailure(error, samples: samples, version: version,
                                         triedVersions: triedVersions, inPlaceRetried: inPlaceRetried,
-                                        mode: mode, pipelineStart: pipelineStart, entryID: entryID)
+                                        mode: mode, pipelineStart: pipelineStart, entryID: entryID, languageOverride: languageOverride)
             }
         }
     }
 
     /// 识别失败处理：临时错误（服务器繁忙/超时）原地重试当前版本一次；否则如实报错。
-    /// 不再自动切换到其它识别版本——用户选哪个就用哪个，失败就报错，绝不偷偷换模型或改默认。
+    /// Azure 会话已完成有界主备恢复；这里仅报告最终失败，不再整段重传或改写首选模型。
     private func handleCloudFailure(_ error: Error,
                                     samples: [Float],
                                     version: CloudASRTranscriber.ASRVersion,
@@ -154,7 +160,7 @@ public final class VoicePolishPipeline {
                                     inPlaceRetried: Bool,
                                     mode: ProcessingMode,
                                     pipelineStart: Date,
-                                    entryID: String) {
+                                    entryID: String, languageOverride: OutputLanguage? = nil) {
         let asrError = error as? CloudASRTranscriber.TranscriptionError
 
         // 临时性错误（服务器繁忙/超时）：原地重试同一版本一次（不换版本）
@@ -162,7 +168,7 @@ public final class VoicePolishPipeline {
             log("Transient failure, retrying same version once")
             transcribeCloud(samples: samples, version: version,
                             triedVersions: triedVersions, inPlaceRetried: true,
-                            mode: mode, pipelineStart: pipelineStart, entryID: entryID)
+                            mode: mode, pipelineStart: pipelineStart, entryID: entryID, languageOverride: languageOverride)
             return
         }
 
@@ -193,9 +199,9 @@ public final class VoicePolishPipeline {
     /// omni（音频直喂大模型）拿到的已经是成稿，但用户说的「用英文」等口令会被原样打出来。
     /// 这里对模型文本再跑一次同样的口令规则：命中就剥掉口令，再走同一条「按目标语言输出」的润色路径翻译。
     /// 只认口令，不套「默认输出语言」（omni 从来没接过这项设置，行为保持不变）。
-    private func handleOmniText(_ text: String, pipelineStart: Date, samples: [Float], entryID: String) {
+    private func handleOmniText(_ text: String, pipelineStart: Date, samples: [Float], entryID: String, languageOverride: OutputLanguage?) {
         let command = Self.detectOutputLanguageCommand(in: text)
-        guard let plan = Self.resolveOutputLanguage(rawText: text, command: command, defaultLanguage: nil) else {
+        guard let plan = Self.resolveOutputLanguage(rawText: text, command: command, defaultLanguage: nil, languageOverride: languageOverride) else {
             finishProcessing(with: text, pipelineStart: pipelineStart, samples: samples, entryID: entryID)
             return
         }
@@ -204,9 +210,10 @@ public final class VoicePolishPipeline {
                             pipelineStart: pipelineStart, samples: samples, entryID: entryID)
     }
 
-    /// 决定本次是否要按目标语言输出：语音口令优先，其次是「默认输出语言」；返回目标语言与去掉口令后的正文。
-    static func resolveOutputLanguage(rawText: String, command: OutputLanguageCommand?, defaultLanguage: OutputLanguage?) -> (target: OutputLanguage, text: String)? {
-        guard let target = command?.target ?? defaultLanguage else { return nil }
+    /// 决定本次输出语言：显式手势选择优先，其次是语音口令、全局默认；返回目标语言与去掉口令后的正文。
+    static func resolveOutputLanguage(rawText: String, command: OutputLanguageCommand?, defaultLanguage: OutputLanguage?,
+                                      languageOverride: OutputLanguage? = nil) -> (target: OutputLanguage, text: String)? {
+        guard let target = languageOverride ?? command?.target ?? defaultLanguage else { return nil }
         return (target, command?.strippedText ?? rawText)
     }
 
@@ -221,6 +228,7 @@ public final class VoicePolishPipeline {
         guard aiPolisher.isPolishEnabled() else {
             // 用户关了润色：没有模型可翻译，去掉口令后照常输出
             log("Polish disabled, output language ignored")
+            onPolishFailed?("翻译需要在模型页开启文本处理服务，已保留原文")
             finishProcessing(with: text, rawASR: rawASR, pipelineStart: pipelineStart, samples: samples, entryID: entryID)
             return
         }
@@ -236,13 +244,12 @@ public final class VoicePolishPipeline {
                 self.onOutputLanguageApplied?(target, command)
                 self.finishProcessing(with: polished, rawASR: rawASR, pipelineStart: pipelineStart, samples: samples, entryID: entryID, usage: usage)
             case .success:
+                self.onPolishFailed?("翻译结果为空，已保留原文")
                 self.finishProcessing(with: text, rawASR: rawASR, pipelineStart: pipelineStart, samples: samples, entryID: entryID)
             case .failure(let err):
                 self.log("Output in \(target.id) failed in \(String(format: "%.1f", polishTime))s: \(err), fallback to original")
-                if case AIPolisher.PolishError.noAPIKey = err {} else {
-                    let reason = (err as? LocalizedError)?.errorDescription ?? "\(err)"
-                    self.onPolishFailed?(reason)
-                }
+                let reason = (err as? LocalizedError)?.errorDescription ?? "\(err)"
+                self.onPolishFailed?(reason)
                 self.finishProcessing(with: text, rawASR: rawASR, pipelineStart: pipelineStart, samples: samples, entryID: entryID)
             }
         }
@@ -250,11 +257,11 @@ public final class VoicePolishPipeline {
 
     // MARK: - cloudOnly 后处理
 
-    private func handleCloudOnlyText(_ rawText: String, mode: ProcessingMode, pipelineStart: Date, samples: [Float], entryID: String) {
+    private func handleCloudOnlyText(_ rawText: String, mode: ProcessingMode, pipelineStart: Date, samples: [Float], entryID: String, languageOverride: OutputLanguage?) {
         // 目标语言：语音口令（句首/句尾「用英文」「翻译成日文」等）优先，其次是设置里的「默认输出语言」。
         // 口令由程序规则识别，不交给模型领会；模型只负责「把这段用 X 写出来」。
         let command = Self.detectOutputLanguageCommand(in: rawText)
-        if let plan = Self.resolveOutputLanguage(rawText: rawText, command: command, defaultLanguage: OutputLanguage.defaultLanguage()) {
+        if let plan = Self.resolveOutputLanguage(rawText: rawText, command: command, defaultLanguage: OutputLanguage.defaultLanguage(), languageOverride: languageOverride) {
             applyOutputLanguage(plan.target, command: command, text: plan.text, rawASR: rawText,
                                 pipelineStart: pipelineStart, samples: samples, entryID: entryID)
             return
@@ -343,8 +350,10 @@ public final class VoicePolishPipeline {
         log(String(format: "Pipeline completed in %.0f ms", Double(durationMs)))
         onStateChange?(.done(text: correctedText))
 
+        guard historyEnabled else { return }
         let savedASR = rawASR ?? correctedText
         let saver = audioSaver
+        let asrRouting = cloudTranscriber.asrRoutingReport
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self = self else { return }
             let audioFile = saver?(samples, entryID)  // nil = 不保留音频（开关关 / iOS / 编码失败）
@@ -355,7 +364,8 @@ public final class VoicePolishPipeline {
                 inputTokens: usage.input,
                 outputTokens: usage.output,
                 id: entryID,
-                audioFile: audioFile
+                audioFile: audioFile,
+                asrRouting: asrRouting
             )
         }
     }
@@ -363,19 +373,21 @@ public final class VoicePolishPipeline {
     /// 较长录音识别失败时，把音频留进历史并标记为可重试，避免用户白录。
     /// 依赖 audioSaver（macOS 有、iOS 为 nil）；编码失败 / 关闭保留 则不留。
     private func preserveFailedAttempt(samples: [Float], entryID: String, pipelineStart: Date, completion: @escaping (Bool) -> Void = { _ in }) {
-        guard let saver = audioSaver else { completion(false); return }
+        guard historyEnabled, let saver = audioSaver else { completion(false); return }
         let durationMs = Int(Date().timeIntervalSince(pipelineStart) * 1000)
+        let asrRouting = cloudTranscriber.asrRoutingReport
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self = self else { completion(false); return }
             guard let audioFile = saver(samples, entryID) else { completion(false); return }
             self.aiPolisher.writePolishLog(
                 asr: "",
-                output: "（这段录音识别失败，点右侧「···」→「重试」可重新识别）",
+                output: "（这段录音识别失败，点击「重试」可重新识别）",
                 durationMs: durationMs,
                 id: entryID,
-                audioFile: audioFile
+                audioFile: audioFile,
+                asrRouting: asrRouting
             )
-            self.log("Preserved failed long recording to history (\(audioFile)) for retry")
+            self.log("Preserved failed recording to history (\(audioFile)) for retry")
             completion(true)
         }
     }

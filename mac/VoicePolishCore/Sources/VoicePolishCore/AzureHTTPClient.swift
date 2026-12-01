@@ -18,9 +18,9 @@ final class AzureHTTPClient {
     init(session: URLSession) { self.session = session }
 
     @discardableResult
-    func send(_ request: URLRequest, onData: ((Data) -> Void)? = nil,
+    func send(_ request: URLRequest, onData: ((Data) -> Void)? = nil, maxAttempts: Int = 2,
               completion: @escaping (Result<AzureHTTPResponse, Error>) -> Void) -> AIRequestCancelling {
-        let call = AzureHTTPCall(request: request, session: session, onData: onData, completion: completion)
+        let call = AzureHTTPCall(request: request, session: session, onData: onData, maxAttempts: maxAttempts, completion: completion)
         call.start()
         return call
     }
@@ -41,10 +41,12 @@ private final class AzureHTTPCall: NSObject, AIRequestCancelling, URLSessionData
     private var buffer = Data()
     private var attempt = 0
     private let deadline: Date
+    private let maxAttempts: Int
 
-    init(request: URLRequest, session: URLSession, onData: ((Data) -> Void)?,
+    init(request: URLRequest, session: URLSession, onData: ((Data) -> Void)?, maxAttempts: Int,
          completion: @escaping (Result<AzureHTTPResponse, Error>) -> Void) {
         self.request = request; sourceSession = session; self.onData = onData; self.completion = completion
+        self.maxAttempts = max(1, min(2, maxAttempts))
         deadline = Date().addingTimeInterval(request.timeoutInterval)
     }
 
@@ -98,14 +100,12 @@ private final class AzureHTTPCall: NSObject, AIRequestCancelling, URLSessionData
         guard let response else { finish(.failure(AzureServiceError.invalidResponse)); return }
         let result = AzureHTTPResponse(data: data, response: response, attempts: attempt)
         if (200..<300).contains(response.statusCode) { finish(.success(result)); return }
-        let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        let errorObject = object?["error"] as? [String: Any]
-        let code = errorObject?["code"] as? String
+        let code = Self.errorCode(from: data)
         if code?.lowercased().contains("content_filter") == true {
             finish(.failure(AzureServiceError.contentFiltered)); return
         }
         let delay = Self.retryDelay(response)
-        if [429, 500, 502, 503, 504].contains(response.statusCode), attempt < 2,
+        if [429, 500, 502, 503, 504].contains(response.statusCode), attempt < maxAttempts,
            delay < deadline.timeIntervalSinceNow {
             let work = DispatchWorkItem { self.start() }
             lock.lock()
@@ -115,6 +115,24 @@ private final class AzureHTTPCall: NSObject, AIRequestCancelling, URLSessionData
         }
         finish(.failure(AzureServiceError.http(status: response.statusCode, code: code.map { String($0.prefix(100)) },
             requestID: result.requestID, retryAfter: response.statusCode == 429 ? delay : nil)))
+    }
+
+    /// Speech may wrap the model's JSON error in a plain-text gateway message.
+    /// Retain only the code; response messages can contain submitted private data.
+    private static func errorCode(from data: Data) -> String? {
+        func parse(_ data: Data) -> String? {
+            guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let error = object["error"] as? [String: Any],
+                  let code = error["code"] as? String, !code.isEmpty, code.count <= 100,
+                  code.unicodeScalars.allSatisfy({ CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-").contains($0) }) else { return nil }
+            return code
+        }
+        if let code = parse(data) { return code }
+        guard data.count <= 65_536,
+              let text = String(data: data, encoding: .utf8),
+              text.hasPrefix("MAI service returned an error:"),
+              let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start <= end else { return nil }
+        return parse(Data(text[start...end].utf8))
     }
 
     private static func retryDelay(_ response: HTTPURLResponse) -> TimeInterval {
