@@ -96,9 +96,15 @@ enum AzureConfiguration {
 
     static func speech(config: VoicePolishConfig, kind: AzureASRKind) throws -> (url: URL, auth: AzureAuth, deployment: String?) {
         if kind == .openAI {
-            return (try AzureEndpoint.url(config.string(forKey: "azure_openai_endpoint") ?? "", path: "/openai/v1/audio/transcriptions"),
+            // The v1 audio route returns DeploymentNotFound for transcribe deployments; the
+            // deployment-scoped route works with both keys and Entra tokens.
+            let deployment = try required(config, "azure_openai_transcription_deployment", "Azure 语音转写部署名称")
+            guard deployment.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0)) }) else {
+                throw AzureServiceError.configuration("Azure 语音转写部署名称只能包含字母、数字、-、_、.")
+            }
+            return (try AzureEndpoint.url(config.string(forKey: "azure_openai_endpoint") ?? "", path: "/openai/deployments/\(deployment)/audio/transcriptions", apiVersion: "2025-03-01-preview"),
                     try AzureAuth.resolve(config, keyName: "azure_openai_api_key", label: "Azure OpenAI API Key", env: "AZURE_OPENAI_API_KEY"),
-                    try required(config, "azure_openai_transcription_deployment", "Azure 语音转写部署名称"))
+                    deployment)
         }
         let url = try AzureEndpoint.url(config.string(forKey: "azure_speech_endpoint") ?? "", path: "/speechtotext/transcriptions:transcribe", apiVersion: "2025-10-15")
         let auth = try AzureAuth.resolve(config, keyName: "azure_speech_api_key", label: "Azure Speech API Key", env: "AZURE_SPEECH_API_KEY")

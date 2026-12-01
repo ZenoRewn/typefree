@@ -351,7 +351,7 @@ final class AzureServicesTests: XCTestCase {
                 XCTAssertTrue(wire.contains("RIFF"))
                 XCTAssertTrue(r.value(forHTTPHeaderField: "Content-Type")?.contains("multipart/form-data; boundary=") == true)
                 if kind == .openAI {
-                    XCTAssertEqual(r.url?.path, "/openai/v1/audio/transcriptions")
+                    XCTAssertEqual(r.url?.path, "/openai/deployments/my-transcriber/audio/transcriptions"); XCTAssertEqual(r.url?.query, "api-version=2025-03-01-preview")
                     XCTAssertTrue(wire.contains("my-transcriber")); XCTAssertTrue(wire.contains("name=\"file\""))
                     XCTAssertEqual(r.value(forHTTPHeaderField: "api-key"), "test-secret")
                     return .init(body: #"{"text":"使用 Azure OpenAI"}"#)
