@@ -14,12 +14,12 @@ extension Notification.Name {
 /// 麦克风枚举、选择、持久化、热插拔监听
 ///
 /// 选择以 UID 为唯一键（USB 麦克风的名字会重复，UID 不会）。
-/// 特殊值 `systemDefaultUID` 表示"跟随系统默认"。
+/// 特殊值 `systemDefaultUID` 表示"跟随系统默认"。选中的设备拔掉时临时跟随系统默认，插回来自动切回。
 final class MicrophoneManager {
     static let shared = MicrophoneManager()
 
     /// 哨兵：表示"跟随系统默认输入"
-    static let systemDefaultUID = "__system_default__"
+    static let systemDefaultUID = MicrophoneSelection.systemDefaultUID
 
     struct Device: Equatable {
         let uid: String
@@ -32,11 +32,14 @@ final class MicrophoneManager {
     private let config = VoicePolishConfig.shared
 
     private(set) var devices: [Device] = []
-    private(set) var selectedUID: String = MicrophoneManager.systemDefaultUID
+    private var selection: MicrophoneSelection
+
+    /// 当前实际生效的选择：选中的设备不在时是 `systemDefaultUID`
+    var selectedUID: String { selection.effectiveUID(available: devices.map(\.uid)) }
 
     private init() {
-        loadSelection()
-        refreshDevices()
+        selection = MicrophoneSelection(savedUID: config.loadConfig()[configKey] as? String)
+        devices = enumerateInputDevices()
         startHotPlugListener()
     }
 
@@ -72,9 +75,8 @@ final class MicrophoneManager {
 
     /// 选择一个设备（uid == systemDefaultUID 表示跟随系统）
     func select(uid: String) {
-        guard uid != selectedUID else { return }
-        selectedUID = uid
-        saveSelection()
+        guard selection.choose(uid) else { return }
+        config.save(values: [configKey: uid])
         NotificationCenter.default.post(name: .voicePolishMicrophoneSelectionDidChange, object: nil)
     }
 
@@ -88,33 +90,16 @@ final class MicrophoneManager {
         devices.first(where: { $0.isBuiltIn })?.uid
     }
 
-    // MARK: - 持久化
-
-    private func loadSelection() {
-        if let uid = config.loadConfig()[configKey] as? String, !uid.isEmpty {
-            selectedUID = uid
-        } else {
-            selectedUID = Self.systemDefaultUID
-        }
-    }
-
-    private func saveSelection() {
-        config.save(values: [configKey: selectedUID])
-    }
-
     // MARK: - 设备枚举
 
     /// 重新扫描设备列表（公开供热插拔回调和手动刷新使用）
     func refreshDevices() {
         let newList = enumerateInputDevices()
         let changed = newList != devices
+        let previousUID = selectedUID
         devices = newList
         if changed {
-            // 如果选中的麦克风被拔掉了，回退到系统默认
-            if selectedUID != Self.systemDefaultUID,
-               !devices.contains(where: { $0.uid == selectedUID }) {
-                selectedUID = Self.systemDefaultUID
-                saveSelection()
+            if selectedUID != previousUID {
                 NotificationCenter.default.post(name: .voicePolishMicrophoneSelectionDidChange, object: nil)
             }
             NotificationCenter.default.post(name: .voicePolishMicrophoneListDidChange, object: nil)
@@ -209,15 +194,9 @@ final class MicrophoneManager {
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(deviceID, &address, 0, nil, &size) == noErr, size > 0 else { return false }
 
-        let bufferList = UnsafeMutablePointer<AudioBufferList>.allocate(capacity: 1)
-        defer { bufferList.deallocate() }
-        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, bufferList) == noErr else { return false }
-
-        let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
-        for buf in buffers where buf.mNumberChannels > 0 {
-            return true
+        return AudioStreamConfiguration.hasInputChannels(byteCount: size) { list, size in
+            AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, list)
         }
-        return false
     }
 
     private func stringProperty(deviceID: AudioDeviceID, selector: AudioObjectPropertySelector) -> String? {

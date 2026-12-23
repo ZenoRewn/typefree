@@ -53,7 +53,7 @@ struct RecordingHotkeyTests {
                 config: config, listenToEvents: false,
                 shortcutPressed: { [weak self] shortcut in
                     guard case .modifier(let modifier) = shortcut else { return false }
-                    return self?.held.contains(modifier.eventFlag) ?? false
+                    return self.map { modifier.isHeld(in: $0.held) } ?? false
                 }
             )
             manager.onChord = { [weak self] in self?.chords += 1; self?.recording = false }
@@ -195,6 +195,51 @@ struct RecordingHotkeyTests {
         boundary.send([], keyCode: 55)
         wait()
         expect(boundary.recording && boundary.stops == 0, "First release determines tap duration across the hold threshold")
+
+        // Right-only shortcuts: the left key stays free for ordinary shortcuts. Real events carry
+        // a device-dependent bit per side (IOLLEvent.h); synthetic ones may not.
+        for (preset, flag, leftKey, rightKey, leftBit, rightBit) in [
+            (RecordingHotkeyModifier.rightOption, NSEvent.ModifierFlags.option, UInt16(58), UInt16(61), UInt(0x20), UInt(0x40)),
+            (.rightCommand, .command, 55, 54, 0x08, 0x10),
+        ] {
+            let left = NSEvent.ModifierFlags(rawValue: flag.rawValue | leftBit)
+            let right = NSEvent.ModifierFlags(rawValue: flag.rawValue | rightBit)
+            let both = NSEvent.ModifierFlags(rawValue: flag.rawValue | leftBit | rightBit)
+            expect(preset.displayName.hasPrefix("右"), "\(preset) says which side it uses")
+            expect(preset.cgFlag.rawValue == UInt64(preset.eventFlag.rawValue), "Masks agree for \(preset)")
+
+            let session = Session(preset: preset)
+            session.send(left, keyCode: leftKey)
+            session.send([], keyCode: leftKey)
+            wait()
+            expect(session.starts == 0, "The left key never starts \(preset)")
+            session.send(right, keyCode: rightKey)
+            expect(session.starts == 1, "The right key starts \(preset)")
+            session.send([], keyCode: rightKey)
+            wait()
+            expect(session.recording && session.stops == 0, "A \(preset) tap latches")
+            session.send(left, keyCode: leftKey)
+            session.send([], keyCode: leftKey)
+            wait()
+            expect(session.recording && session.stops == 0, "The left key does not stop \(preset)")
+            session.send(flag, keyCode: rightKey)
+            expect(session.stops == 1, "\(preset) also works without side information")
+            session.send([], keyCode: rightKey)
+            wait()
+
+            let hold = Session(preset: preset)
+            hold.send(right, keyCode: rightKey)
+            wait(0.55)
+            hold.send(both, keyCode: leftKey)
+            wait()
+            expect(hold.recording && hold.stops == 0, "Pressing the left key does not end a \(preset) hold")
+            hold.send(left, keyCode: rightKey)
+            wait()
+            expect(hold.stops == 1, "Releasing the right key ends \(preset) even while the left is held")
+            hold.send([], keyCode: leftKey)
+            wait()
+            expect(hold.starts == 1 && hold.stops == 1, "Releasing the left key afterwards does nothing for \(preset)")
+        }
 
         // Shift+Option+← selects a word: the shortcut's modifiers are only passing through.
         for tapToggle in [true, false] {

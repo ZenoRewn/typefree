@@ -2337,6 +2337,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
                         self.overlayWindow.showHint("已复制；需要辅助功能权限才能自动粘贴", accent: .neutral)
                     case .copiedOnlyTargetChanged:
                         self.overlayWindow.showHint("输入位置已变化，文字已复制，请手动粘贴", accent: .neutral)
+                    case .pastedKeptClipboard:
+                        self.overlayWindow.showHint("光标可能不在输入框，文字已复制，可按 ⌘V 粘贴", accent: .neutral)
                     case .copiedOnlyPasteUnavailable:
                         self.overlayWindow.showHint("无法自动粘贴，文字已复制", accent: .neutral)
                     case .pastePosted:
@@ -2353,7 +2355,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
                         self.scheduleOutputHint("\(location)（\(operation)：\(warning)）", sessionID: sessionID)
                     } else if let hint = languageHint, result == .pastePosted {
                         self.scheduleOutputHint(hint, sessionID: sessionID)
-                    } else if let hint = recoveryHint {
+                    } else if let hint = recoveryHint, result == .pastePosted {
+                        // 没粘进去时，「已复制」那条提示更要紧，不能被盖掉
                         self.scheduleOutputHint(hint.replacingOccurrences(of: "正在使用", with: "已使用"), sessionID: sessionID)
                     }
                     if self.isAutoTermCorrectionLearningEnabled && result == .pastePosted {

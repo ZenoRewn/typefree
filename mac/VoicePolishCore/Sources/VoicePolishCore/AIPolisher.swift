@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 
 public class AIPolisher {
     public enum HistoryRetention: String, CaseIterable {
@@ -180,7 +181,8 @@ public class AIPolisher {
 
     /// 按词库把误写换成正写（2026-09-11 重写，旧版逐条整段替换会改坏正确的字）：
     /// - 已经是正写的地方不动：误写恰好是正写的一部分时（误写 APIK、正写 APIKey），原文里的 APIKey 不能变成 APIKeyey；
-    /// - 英文/数字的误写要整词命中，前后不能紧挨英文字母或数字（SQL 不改 PostgreSQL 的尾巴）；中文没有词边界，照旧；
+    /// - 英文/数字的误写要整词命中，前后不能紧挨英文字母或数字（SQL 不改 PostgreSQL 的尾巴）；
+    /// - 中文误写若会把一个词拦腰截断（误写「徐向」遇到「徐向前」），不改；
     /// - 单遍替换：所有命中都在原文上找，长的误写优先、互不重叠，换进去的正写不会再被别的规则改一遍。
     static func applyTermCorrections(_ corrections: [TermCorrection], to text: String) -> String {
         let pairs = corrections
@@ -190,6 +192,7 @@ public class AIPolisher {
         guard !pairs.isEmpty, !text.isEmpty else { return text }
 
         let source = text as NSString
+        lazy var chineseWords = chineseWordRanges(in: text)
         var accepted: [(range: NSRange, target: String)] = []
         for pair in pairs {
             // 只差大小写的规则（chatgpt → ChatGPT）只改写法不对的地方；其余规则避开原文里已是正写的位置
@@ -197,6 +200,7 @@ public class AIPolisher {
             let correctSpots = caseOnly ? [] : occurrences(of: pair.target, in: source)
             for range in occurrences(of: pair.variant, in: source) {
                 guard isWholeLatinWord(range, variant: pair.variant, in: source) else { continue }
+                if containsChinese(pair.variant), chineseWords.contains(where: { splits($0, by: range) }) { continue }
                 if caseOnly, source.substring(with: range) == pair.target { continue }
                 if correctSpots.contains(where: { NSIntersectionRange($0, range).length > 0 }) { continue }
                 if accepted.contains(where: { NSIntersectionRange($0.range, range).length > 0 }) { continue }
@@ -210,6 +214,23 @@ public class AIPolisher {
             result.replaceCharacters(in: match.range, with: match.target)
         }
         return result as String
+    }
+
+    private static func containsChinese(_ text: String) -> Bool {
+        text.unicodeScalars.contains { (0x3400...0x4DBF).contains($0.value) || (0x4E00...0x9FFF).contains($0.value) }
+    }
+
+    /// 系统分词得到的多字词位置
+    private static func chineseWordRanges(in text: String) -> [NSRange] {
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.string = text
+        return tokenizer.tokens(for: text.startIndex..<text.endIndex).map { NSRange($0, in: text) }.filter { $0.length > 1 }
+    }
+
+    /// 命中只盖住这个词的一部分，替换会把它改坏
+    private static func splits(_ word: NSRange, by match: NSRange) -> Bool {
+        let overlap = NSIntersectionRange(word, match).length
+        return overlap > 0 && overlap < word.length
     }
 
     /// 不分大小写地找出 needle 在 text 里的所有（不重叠）位置

@@ -2277,6 +2277,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             .control,
             .shift,
             .fn,
+            .rightOption,
             .rightCommand,
         ]
         for modifier in RecordingHotkeyModifier.recommended + otherModifiers {

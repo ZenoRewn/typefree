@@ -29,6 +29,16 @@ final class TermCorrectionTests: XCTestCase {
         XCTAssertEqual(apply([("小肚控制台", ["小度控制台", "小豆控制台"])], "打开小度控制台看看"), "打开小肚控制台看看")
     }
 
+    /// 学了「徐向 → 徐相」，不能把「徐向前」改成「徐相前」。
+    func testChineseVariantDoesNotSplitAnotherWord() {
+        let rules = [("徐相", ["徐向"])]
+        XCTAssertEqual(apply(rules, "我跟徐向说了"), "我跟徐相说了")
+        XCTAssertEqual(apply(rules, "徐向前是元帅"), "徐向前是元帅")
+        XCTAssertEqual(apply(rules, "徐向前是元帅，我跟徐向说了"), "徐向前是元帅，我跟徐相说了")
+        XCTAssertEqual(apply([("豆包", ["斗包"])], "明天找斗包聊聊"), "明天找豆包聊聊")
+        XCTAssertEqual(apply([("北大", ["北京大"])], "今天去北京大学开会"), "今天去北京大学开会")
+    }
+
     func testMatchingIgnoresCase() {
         XCTAssertEqual(apply([("Claude Code", ["Cloud code"])], "cloud Code 真好用"), "Claude Code 真好用")
     }

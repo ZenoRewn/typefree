@@ -34,6 +34,7 @@ enum RecordingHotkeyModifier: String, CaseIterable {
     case shift
     case fn
     case rightCommand
+    case rightOption
 
     static let configKey = "recording_hotkey_modifier"
     static let recommended: [RecordingHotkeyModifier] = [.option, .commandOption, .shiftOption]
@@ -57,12 +58,13 @@ enum RecordingHotkeyModifier: String, CaseIterable {
         case .shift: return "Shift"
         case .fn: return "Fn"
         case .rightCommand: return "右 Command"
+        case .rightOption: return "右 Option"
         }
     }
 
     var symbol: String {
         switch self {
-        case .option: return "⌥"
+        case .option, .rightOption: return "⌥"
         case .commandOption: return "⌘⌥"
         case .shiftOption: return "⇧⌥"
         case .command, .rightCommand: return "⌘"
@@ -78,7 +80,7 @@ enum RecordingHotkeyModifier: String, CaseIterable {
 
     var symbolName: String {
         switch self {
-        case .option: return "option"
+        case .option, .rightOption: return "option"
         case .commandOption, .shiftOption: return "keyboard"
         case .command, .rightCommand: return "command"
         case .control: return "control"
@@ -89,7 +91,7 @@ enum RecordingHotkeyModifier: String, CaseIterable {
 
     var eventFlag: NSEvent.ModifierFlags {
         switch self {
-        case .option: return .option
+        case .option, .rightOption: return .option
         case .commandOption: return [.command, .option]
         case .shiftOption: return [.shift, .option]
         case .command, .rightCommand: return .command
@@ -101,7 +103,7 @@ enum RecordingHotkeyModifier: String, CaseIterable {
 
     var cgFlag: CGEventFlags {
         switch self {
-        case .option: return .maskAlternate
+        case .option, .rightOption: return .maskAlternate
         case .commandOption: return [.maskCommand, .maskAlternate]
         case .shiftOption: return [.maskShift, .maskAlternate]
         case .command, .rightCommand: return .maskCommand
@@ -124,10 +126,30 @@ enum RecordingHotkeyModifier: String, CaseIterable {
         default: return false
         }
         guard eventFlag.contains(changedFlag) else { return false }
-        if self == .rightCommand {
-            return event.keyCode == 54 || Self.currentPhysicalKeyCode() == 54
+        guard let rightSideKeyCode else { return true }
+        return event.keyCode == rightSideKeyCode && isHeld(in: event.modifierFlags)
+    }
+
+    /// 只认右侧按键时的物理键码；其余不分左右
+    var rightSideKeyCode: UInt16? {
+        switch self {
+        case .rightCommand: return 54
+        case .rightOption: return 61
+        default: return nil
         }
-        return true
+    }
+
+    /// 这个快捷键是否还按着。只认右侧时看事件里的左右标记（IOLLEvent.h 的 NX_DEVICE*KEYMASK），
+    /// 这样同时按过左侧键也不会误判；合成事件可能不带标记，按不分左右处理。
+    func isHeld(in flags: NSEvent.ModifierFlags) -> Bool {
+        guard flags.contains(eventFlag) else { return false }
+        let left: UInt, right: UInt
+        switch self {
+        case .rightCommand: (left, right) = (0x08, 0x10)
+        case .rightOption: (left, right) = (0x20, 0x40)
+        default: return true
+        }
+        return flags.rawValue & (left | right) == 0 || flags.rawValue & right != 0
     }
 
     static func capture(from event: NSEvent) -> RecordingHotkeyModifier? {
@@ -148,11 +170,6 @@ enum RecordingHotkeyModifier: String, CaseIterable {
         let allowedMask: NSEvent.ModifierFlags = [.option, .command, .control, .shift, .function]
         guard flags.subtracting(allowedMask).isEmpty else { return nil }
         return matches[0].1
-    }
-
-    private static func currentPhysicalKeyCode() -> UInt16? {
-        guard let event = NSApp.currentEvent, event.type == .flagsChanged else { return nil }
-        return event.keyCode
     }
 }
 
@@ -428,7 +445,7 @@ class HotkeyManager {
         // Start only on the selected combination. While held, extra modifiers do not
         // look like a release; releasing either required modifier ends the gesture.
         let modifierDown = wasModifierDown
-            ? event.modifierFlags.contains(configuredModifier.eventFlag)
+            ? configuredModifier.isHeld(in: event.modifierFlags)
             : configuredModifier.matches(event)
 
         // 去重：全局 + 本地两个监听器会对「同一次」按下/松手各报一次，丢掉 50ms 内的重复。
@@ -647,8 +664,8 @@ class HotkeyManager {
         if let shortcutPressed { return shortcutPressed(configuredShortcut) }
         switch configuredShortcut {
         case .modifier(let modifier):
-            if modifier == .rightCommand {
-                return CGEventSource.keyState(.combinedSessionState, key: 54)
+            if let key = modifier.rightSideKeyCode {
+                return CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(key))
             }
             return CGEventSource.flagsState(.combinedSessionState).contains(modifier.cgFlag)
         case .custom(let shortcut):

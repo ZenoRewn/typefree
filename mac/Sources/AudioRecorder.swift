@@ -54,8 +54,33 @@ class AudioRecorder {
         if engine?.isRunning == true { engine?.stop() }
         guard shouldResume else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            guard let self = self, self.isCapturing else { return }
-            try? self.startEngineIfNeeded()
+            self?.restartCapture(reason: "microphone change")
+        }
+    }
+
+    /// 录音中途换了设备：先停掉原来那一路，再按当前选择重新采集。
+    /// 指定设备走 AUHAL、系统默认走 AVAudioEngine，两路同时写入会把声音搅在一起。
+    private func restartCapture(reason: String) {
+        guard isCapturing else { return }
+        teardownEngine()
+        stopAUHAL()
+        needsEngineRebuild = true
+        do {
+            try startCapture()
+            NSLog("[AudioRecorder] Capture restarted after %@", reason)
+        } catch {
+            NSLog("[AudioRecorder] Failed to restart after %@: %@", reason, error.localizedDescription)
+        }
+    }
+
+    private func startCapture() throws {
+        if MicrophoneManager.shared.selectedUID == MicrophoneManager.systemDefaultUID {
+            try startEngineIfNeeded()
+            NSLog("[AudioRecorder] Capturing with system default AVAudioEngine")
+        } else {
+            teardownEngine()
+            try startAUHAL()
+            NSLog("[AudioRecorder] Capturing with selected-device AUHAL")
         }
     }
 
@@ -145,13 +170,7 @@ class AudioRecorder {
         guard shouldResumeCapture else { return }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            guard let self = self, self.isCapturing else { return }
-            do {
-                try self.startEngineIfNeeded()
-                NSLog("[AudioRecorder] Engine restarted after config change")
-            } catch {
-                NSLog("[AudioRecorder] Failed to restart after config change: %@", error.localizedDescription)
-            }
+            self?.restartCapture(reason: "config change")
         }
     }
 
@@ -167,14 +186,7 @@ class AudioRecorder {
         bufferQueue.sync { captured.reset() }
         isCapturing = true
         do {
-            if MicrophoneManager.shared.selectedUID == MicrophoneManager.systemDefaultUID {
-                try startEngineIfNeeded()
-                NSLog("[AudioRecorder] Capturing started with system default AVAudioEngine")
-            } else {
-                teardownEngine()
-                try startAUHAL()
-                NSLog("[AudioRecorder] Capturing started with selected-device AUHAL")
-            }
+            try startCapture()
             return nil  // 成功
         } catch {
             isCapturing = false
@@ -389,6 +401,8 @@ class AudioRecorder {
             try check(status, "AudioOutputUnitStart")
             NSLog("[AudioRecorder] AUHAL started on device ID=%d, sampleRate=%.0f", Int(deviceID), sampleRate)
         } catch {
+            // 先清掉引用再释放，否则随后的 stopAUHAL() 会把同一个单元再释放一次 → 闪退
+            inputAudioUnit = nil
             AudioComponentInstanceDispose(unit)
             auhalFormat = nil
             throw error

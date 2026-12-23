@@ -1,5 +1,6 @@
 import Cocoa
 import ApplicationServices
+import WebKit
 import VoicePolishCore
 
 @MainActor
@@ -106,6 +107,53 @@ class TextDelivery {
         return (value as! AXUIElement)
     }
 
+    /// 出字在主线程上：单次跨进程查询和整条祖先链都要限时，不能被卡住的 App 拖慢。
+    private static let focusQueryTimeout: Float = 0.2
+    private static let ancestryBudget: TimeInterval = 0.12
+
+    /// 现在的焦点能不能接住文字。只读角色，不读文字内容。
+    private static func pasteFocus() -> PasteFocus {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return .unknown }
+        if pid == ProcessInfo.processInfo.processIdentifier { return ownWindowFocus() }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, focusQueryTimeout)
+        guard var cursor = child(kAXFocusedUIElementAttribute, of: app) else { return .unknown }
+        let focused = describe(cursor, checkingInput: true)
+        let deadline = Date().addingTimeInterval(ancestryBudget)
+        return PasteFocus.classify(focused) {
+            guard Date() < deadline, let parent = child(kAXParentAttribute, of: cursor) else { return nil }
+            cursor = parent
+            return describe(parent, checkingInput: false)
+        }
+    }
+
+    private static func describe(_ element: AXUIElement, checkingInput: Bool) -> PasteFocus.Element {
+        // 超时只对设过的元素生效，不会传给它的上级，所以每个都要设
+        AXUIElementSetMessagingTimeout(element, focusQueryTimeout)
+        return PasteFocus.Element(role: TextInputLocator.role(of: element),
+                                  subrole: TextInputLocator.attribute(element, kAXSubroleAttribute) as? String ?? "",
+                                  acceptsText: checkingInput && acceptsText(element))
+    }
+
+    /// 输入框角色、内容可写，或网页里带可编辑标记，都算能输入
+    private static func acceptsText(_ element: AXUIElement) -> Bool {
+        if TextInputLocator.isTextInput(element) { return true }
+        var settable: DarwinBoolean = false
+        if AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable) == .success, settable.boolValue { return true }
+        return TextInputLocator.attribute(element, "AXEditableAncestor") != nil
+    }
+
+    /// Typcho 自己的窗口在最前：直接看 AppKit 的第一响应者。内嵌网页从外面看不出来，照常粘贴。
+    private static func ownWindowFocus() -> PasteFocus {
+        guard let responder = NSApp.keyWindow?.firstResponder else { return .notEditable }
+        var view = responder as? NSView
+        while let current = view {
+            if current is WKWebView { return .unknown }
+            view = current.superview
+        }
+        return (responder as? NSTextView)?.isEditable == true ? .editable : .notEditable
+    }
+
     func deliver(text: String, target: Target?, isValid: @escaping () -> Bool,
                  beforePaste: @escaping () -> Void, completion: @escaping (DeliveryResult) -> Void) {
         output.deliver(text, isValid: isValid, readiness: { [weak self] in
@@ -113,6 +161,10 @@ class TextDelivery {
             guard Self.isCurrentTarget(target) else { return .targetChanged }
             beforePaste()
             return Self.isCurrentTarget(target) ? .ready : .targetChanged
+        }, focus: { [weak self] in
+            let focus = Self.pasteFocus()
+            self?.debugLog?("TextDelivery: focus=\(focus)")
+            return focus
         }, postPaste: { [weak self] in
             guard let self else { return false }
             return self.simulatePaste()
