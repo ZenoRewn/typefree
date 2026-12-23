@@ -2,13 +2,21 @@ import AVFoundation
 import AudioToolbox
 import CoreAudio
 import Foundation
+#if canImport(VoicePolishCore)
+import VoicePolishCore
+#endif
 
 class AudioRecorder {
+    /// 松手后继续收音的时长。系统按约 100ms 一块回调，松手瞬间最后一块还没交上来；
+    /// 人也常在最后一个字收尾时就松手。立即拆引擎会切掉尾字。
+    static let releaseTail: TimeInterval = 0.2
+
     private var engine: AVAudioEngine?
     private var inputAudioUnit: AudioUnit?
     private var auhalFormat: AVAudioFormat?
     private var levelCallback: ((Float) -> Void)?
-    private var rawBuffers: [AVAudioPCMBuffer] = []
+    private let captured = CaptureSampleAccumulator()   // 只在 bufferQueue 上访问
+    private var captureID = UUID()
     private let bufferQueue = DispatchQueue(label: "audio.buffer")
     private var isCapturing = false
     private var engineReady = false
@@ -92,7 +100,7 @@ class AudioRecorder {
                 }
             }
             self.bufferQueue.async {
-                self.rawBuffers.append(copy)
+                self.captured.append(copy)
             }
 
             // Audio level for visualization
@@ -155,9 +163,8 @@ class AudioRecorder {
 
         prepare()
         levelCallback = levelUpdate
-        bufferQueue.sync {
-            self.rawBuffers.removeAll(keepingCapacity: true)
-        }
+        captureID = UUID()
+        bufferQueue.sync { captured.reset() }
         isCapturing = true
         do {
             if MicrophoneManager.shared.selectedUID == MicrophoneManager.systemDefaultUID {
@@ -180,25 +187,27 @@ class AudioRecorder {
         }
     }
 
-    func stopRecording(completion: @escaping ([Float]?) -> Void) {
-        stopCapture()
-        NSLog("[AudioRecorder] Capturing stopped")
-
-        let capturedBuffers = bufferQueue.sync { () -> [AVAudioPCMBuffer] in
-            let captured = self.rawBuffers
-            self.rawBuffers.removeAll(keepingCapacity: true)
-            return captured
+    /// 结束录音并交出 16kHz 单声道样本；`tail` 秒内继续收音。期间若被取消或开始了新录音，交回 nil。
+    func stopRecording(tail: TimeInterval = 0, completion: @escaping ([Float]?) -> Void) {
+        guard tail > 0, isCapturing else { finishCapture(completion); return }
+        levelCallback = nil
+        let id = captureID
+        DispatchQueue.main.asyncAfter(deadline: .now() + tail) { [weak self] in
+            guard let self, self.captureID == id, self.isCapturing else { completion(nil); return }
+            self.finishCapture(completion)
         }
+    }
 
-        NSLog("[AudioRecorder] Captured %d buffers", capturedBuffers.count)
-        processBuffers(capturedBuffers, completion: completion)
+    private func finishCapture(_ completion: ([Float]?) -> Void) {
+        stopCapture()
+        let samples = bufferQueue.sync { captured.finish() }
+        NSLog("[AudioRecorder] Capturing stopped, %.1f sec", Double(samples.count) / CaptureSampleAccumulator.sampleRate)
+        completion(samples.isEmpty ? nil : samples)
     }
 
     func cancelRecording() {
         stopCapture()
-        bufferQueue.sync {
-            self.rawBuffers.removeAll(keepingCapacity: true)
-        }
+        bufferQueue.sync { captured.reset() }
         NSLog("[AudioRecorder] Capturing canceled")
     }
 
@@ -420,7 +429,7 @@ class AudioRecorder {
         memcpy(dst[0], src, byteCount)
 
         bufferQueue.async {
-            self.rawBuffers.append(copy)
+            self.captured.append(copy)
         }
 
         var rms: Float = 0
@@ -470,96 +479,9 @@ class AudioRecorder {
         }
     }
 
-    private func processBuffers(_ capturedBuffers: [AVAudioPCMBuffer], completion: @escaping ([Float]?) -> Void) {
-        let start = Date()
-        let allSamples = convertToSamples(capturedBuffers)
-        NSLog("[AudioRecorder] Total converted: %d samples (%.1f sec)", allSamples.count, Float(allSamples.count) / 16000.0)
-        NSLog("[AudioRecorder] Buffer conversion took %.0f ms", Date().timeIntervalSince(start) * 1000)
-        completion(allSamples.isEmpty ? nil : allSamples)
-    }
-
-    /// 录音进行中：非破坏性地把「到目前为止」已捕获的音频转成 16kHz 单声道样本（供边录边发用）。
-    /// 只快照缓冲区数组（浅拷贝引用）后转换，不清空、不影响持续捕获。
+    /// 录音进行中：取「到目前为止」的 16kHz 单声道样本（供边录边发用），不影响持续捕获。
     func snapshotSamples() -> [Float] {
-        let snapshot = bufferQueue.sync { self.rawBuffers }
-        return convertToSamples(snapshot)
-    }
-
-    /// 把一组捕获缓冲（可能跨格式，设备切换时会变）统一转成 16kHz 单声道 Float32。
-    private func convertToSamples(_ capturedBuffers: [AVAudioPCMBuffer]) -> [Float] {
-        guard !capturedBuffers.isEmpty else { return [] }
-
-        let outputFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32,
-                                          sampleRate: 16000,
-                                          channels: 1,
-                                          interleaved: false)!
-
-        // Group buffers by format (may differ after config change)
-        var allSamples: [Float] = []
-        var currentFormat: AVAudioFormat? = nil
-        var currentBuffers: [AVAudioPCMBuffer] = []
-
-        for buf in capturedBuffers {
-            if currentFormat == nil || buf.format == currentFormat! {
-                currentFormat = buf.format
-                currentBuffers.append(buf)
-            } else {
-                if let converted = convertBuffers(currentBuffers, from: currentFormat!, to: outputFormat) {
-                    allSamples.append(contentsOf: converted)
-                }
-                currentFormat = buf.format
-                currentBuffers = [buf]
-            }
-        }
-        if !currentBuffers.isEmpty, let fmt = currentFormat {
-            if let converted = convertBuffers(currentBuffers, from: fmt, to: outputFormat) {
-                allSamples.append(contentsOf: converted)
-            }
-        }
-        return allSamples
-    }
-
-    private func convertBuffers(_ buffers: [AVAudioPCMBuffer], from inputFormat: AVAudioFormat, to outputFormat: AVAudioFormat) -> [Float]? {
-        let totalFrames = buffers.reduce(0) { $0 + Int($1.frameLength) }
-        guard totalFrames > 0 else { return nil }
-
-        guard let merged = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: AVAudioFrameCount(totalFrames)) else { return nil }
-        merged.frameLength = AVAudioFrameCount(totalFrames)
-
-        var offset = 0
-        for buf in buffers {
-            let frames = Int(buf.frameLength)
-            if let src = buf.floatChannelData, let dst = merged.floatChannelData {
-                for ch in 0..<Int(inputFormat.channelCount) {
-                    memcpy(dst[ch].advanced(by: offset), src[ch], frames * MemoryLayout<Float>.size)
-                }
-            }
-            offset += frames
-        }
-
-        if inputFormat.sampleRate == outputFormat.sampleRate && inputFormat.channelCount == outputFormat.channelCount {
-            guard let data = merged.floatChannelData else { return nil }
-            return Array(UnsafeBufferPointer(start: data[0], count: totalFrames))
-        }
-
-        guard let converter = AVAudioConverter(from: inputFormat, to: outputFormat) else { return nil }
-        let outputFrameCount = AVAudioFrameCount(Double(totalFrames) * outputFormat.sampleRate / inputFormat.sampleRate)
-        guard let outputBuffer = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: outputFrameCount) else { return nil }
-
-        var error: NSError?
-        converter.convert(to: outputBuffer, error: &error) { _, outStatus in
-            outStatus.pointee = .haveData
-            return merged
-        }
-
-        if let error = error {
-            NSLog("[AudioRecorder] Conversion error: %@", error.localizedDescription)
-            return nil
-        }
-
-        let frameCount = Int(outputBuffer.frameLength)
-        guard let channelData = outputBuffer.floatChannelData else { return nil }
-        return Array(UnsafeBufferPointer(start: channelData[0], count: frameCount))
+        bufferQueue.sync { captured.snapshot() }
     }
 
     deinit {

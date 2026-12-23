@@ -3,7 +3,8 @@ import XCTest
 
 final class PolishModelRouterTests: XCTestCase {
 
-    private let suiteName = "PolishModelRouterTests"
+    // 每个用例独立域名：swift test --parallel 是多进程，固定域名会互相覆盖
+    private let suiteName = "PolishModelRouterTests.\(UUID().uuidString)"
     private var defaults: UserDefaults!
 
     override func setUp() {

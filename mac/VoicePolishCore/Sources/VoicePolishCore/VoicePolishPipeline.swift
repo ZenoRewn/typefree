@@ -46,6 +46,15 @@ public final class VoicePolishPipeline {
         self.historyEnabled = historyEnabled
     }
 
+    private let cancelLock = NSLock()
+    private var cancelled = false
+    private var isCancelled: Bool { cancelLock.lock(); defer { cancelLock.unlock() }; return cancelled }
+
+    /// 用户放弃了这一次：迟到的识别/润色结果既不输出，也不写历史。每次录音各用一个流水线，无需复位。
+    public func cancel() {
+        cancelLock.lock(); cancelled = true; cancelLock.unlock()
+    }
+
     // MARK: - 主入口
 
     /// 处理录音样本，完成后通过 onStateChange 回调
@@ -161,6 +170,7 @@ public final class VoicePolishPipeline {
                                     mode: ProcessingMode,
                                     pipelineStart: Date,
                                     entryID: String, languageOverride: OutputLanguage? = nil) {
+        guard !isCancelled else { return }
         let asrError = error as? CloudASRTranscriber.TranscriptionError
 
         // 临时性错误（服务器繁忙/超时）：原地重试同一版本一次（不换版本）
@@ -305,7 +315,7 @@ public final class VoicePolishPipeline {
                     let reason = (err as? LocalizedError)?.errorDescription ?? "\(err)"
                     self.onPolishFailed?(reason)
                 }
-                self.finishProcessing(with: rawText, pipelineStart: pipelineStart, samples: samples, entryID: entryID)
+                self.finishProcessing(with: rawText, rawASR: rawText, pipelineStart: pipelineStart, samples: samples, entryID: entryID)
             }
         }
     }
@@ -332,14 +342,15 @@ public final class VoicePolishPipeline {
     // MARK: - 完成处理
 
     private func finishProcessing(with finalText: String?, rawASR: String? = nil, pipelineStart: Date, samples: [Float], entryID: String, usage: TokenUsage = TokenUsage()) {
+        guard !isCancelled else { log("Cancelled by user, result discarded"); return }
         guard let finalText = finalText, !finalText.isEmpty else {
             log(String(format: "Pipeline took %.0f ms, no output", Date().timeIntervalSince(pipelineStart) * 1000))
             onStateChange?(.empty)
             return
         }
 
-        // 应用术语纠正
-        let correctedText = aiPolisher.applyConfiguredTermCorrections(to: finalText)
+        // 术语纠正 + 标点收尾
+        let correctedText = aiPolisher.finalizeOutput(finalText)
         if correctedText != finalText {
             log("Term corrections applied: before chars=\(finalText.count), after chars=\(correctedText.count)")
         }

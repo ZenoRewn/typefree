@@ -40,6 +40,9 @@ public final class ConnectionCheckStore {
         return true
     }
 
+    /// Another identity was chosen: finished and running probes no longer say anything about it.
+    public func reset() { active.removeAll(); records.removeAll() }
+
     public func record(for scope: String, fingerprint: String) -> Record? {
         guard let record = records[scope], record.fingerprint == fingerprint else { return nil }
         return record

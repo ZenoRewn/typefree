@@ -7,12 +7,17 @@ public final class VoicePolishConfig {
     private let configDir: URL
     private let configPath: URL
     private let secrets: SecretStoring
+    /// 读-改-写必须整体互斥：设置窗、自动学习和后台队列都会保存，否则后写的会盖掉先写的。
+    /// 进程内可能有多个实例指向同一文件，所以用全局锁；可重入，因为保存过程里会再读一次。
+    private static let fileLock = NSRecursiveLock()
+    /// 最近一次成功读到或写入的内容；文件损坏时沿用，避免设置和词库看起来被清空。
+    private var lastGood: [String: Any]?
 
     /// 敏感键：存 Keychain，绝不写明文 config.json。
     static let secretKeys: Set<String> = [
         "ark_api_key", "dashscope_api_key", "bigasr_api_key",
         "bigasr_access_token", "zhipu_api_key",
-        "azure_openai_api_key", "azure_speech_api_key", "azure_entra_refresh_token",
+        "azure_openai_api_key", "azure_speech_api_key", "azure_entra_refresh_token", "gemini_api_key",
     ]
 
     /// 供其他模块读取 config 文件（如热词）
@@ -92,15 +97,11 @@ public final class VoicePolishConfig {
 
     public func save(value: String, forKey key: String) {
         if Self.secretKeys.contains(key) { _ = saveSecret(value, forKey: key); return }
-        var json = loadConfig()
-        json[key] = value
-        _ = writeConfig(json)
+        mutate { $0[key] = value }
     }
 
     public func save(bool value: Bool, forKey key: String) {
-        var json = loadConfig()
-        json[key] = value
-        _ = writeConfig(json)
+        mutate { $0[key] = value }
     }
 
     public func save(values: [String: Any]) {
@@ -108,9 +109,9 @@ public final class VoicePolishConfig {
             if let s = value as? String { _ = saveSecret(s, forKey: key) }
         }
         // 仅落非 secret 改动；绝不把 secret 写进 config（未传入的 secret 明文留给 reconcileSecrets 处理）
-        var merged = loadConfig()
-        for (key, value) in values where !Self.secretKeys.contains(key) { merged[key] = value }
-        _ = writeConfig(merged)
+        mutate { json in
+            for (key, value) in values where !Self.secretKeys.contains(key) { json[key] = value }
+        }
     }
 
     // MARK: - 敏感凭证（Keychain）
@@ -130,10 +131,10 @@ public final class VoicePolishConfig {
     /// 删除明文键并回读确认已不在。返回是否确实清除。
     @discardableResult
     private func stripPlaintextKeys(_ keys: [String]) -> Bool {
-        var json = loadConfig(); var changed = false
-        for k in keys where json[k] != nil { json.removeValue(forKey: k); changed = true }
-        guard changed else { return true }
-        guard writeConfig(json) else { return false }
+        Self.fileLock.lock(); defer { Self.fileLock.unlock() }
+        let json = loadConfig()
+        guard keys.contains(where: { json[$0] != nil }) else { return true }
+        guard mutate({ json in keys.forEach { json.removeValue(forKey: $0) } }) else { return false }
         let after = loadConfig()
         return keys.allSatisfy { after[$0] == nil }
     }
@@ -212,10 +213,60 @@ public final class VoicePolishConfig {
     }
 
     public func loadConfig() -> [String: Any] {
-        guard let data = try? Data(contentsOf: configPath),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        Self.fileLock.lock(); defer { Self.fileLock.unlock() }
+        switch readFile() {
+        case .missing:
+            lastGood = nil
             return [:]
+        case .valid(let json):
+            lastGood = json
+            return json
+        case .damaged, .unreadable:
+            return lastGood ?? [:]
         }
-        return json
+    }
+
+    private enum FileState { case missing, valid([String: Any]), damaged, unreadable }
+
+    private func readFile() -> FileState {
+        guard FileManager.default.fileExists(atPath: configPath.path) else { return .missing }
+        guard let data = try? Data(contentsOf: configPath) else { return .unreadable }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return .damaged }
+        return .valid(json)
+    }
+
+    /// 所有保存的唯一入口。读不到现有文件时宁可不保存，也不能用残缺内容覆盖它；
+    /// 内容损坏时先原样备份，再从上次有效的内容继续。
+    @discardableResult
+    private func mutate(_ change: (inout [String: Any]) -> Void) -> Bool {
+        Self.fileLock.lock(); defer { Self.fileLock.unlock() }
+        switch readFile() {
+        case .unreadable:
+            NSLog("[config] existing config cannot be read; change not saved")
+            return false
+        case .damaged:
+            guard backUpDamagedConfig() else { return false }
+        case .missing, .valid: break
+        }
+        var json = loadConfig()
+        change(&json)
+        guard writeConfig(json) else { return false }
+        lastGood = json
+        return true
+    }
+
+    private func backUpDamagedConfig() -> Bool {
+        let backup = configDir.appendingPathComponent("config.json.corrupt-\(UUID().uuidString.prefix(8))")
+        do {
+            try FileManager.default.copyItem(at: configPath, to: backup)
+            #if os(macOS)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
+            #endif
+            NSLog("[config] damaged config backed up as %@", backup.lastPathComponent)
+            return true
+        } catch {
+            NSLog("[config] damaged config could not be backed up; change not saved")
+            return false
+        }
     }
 }

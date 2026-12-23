@@ -103,17 +103,35 @@ public class AIPolisher {
     private let config: VoicePolishConfig
     private let session: URLSession
     private let azureGenerator: TextGenerating
+    private let geminiGenerator: TextGenerating
 
     public init(config: VoicePolishConfig = .shared, session: URLSession = .shared,
-                azureGenerator: TextGenerating? = nil) {
+                azureGenerator: TextGenerating? = nil, geminiGenerator: TextGenerating? = nil) {
         self.config = config; self.session = session
         self.azureGenerator = azureGenerator ?? AzureTextGenerator(config: config, session: session)
+        self.geminiGenerator = geminiGenerator ?? GeminiTextGenerator(config: config, session: session)
     }
 
     public var usesAzure: Bool { config.string(forKey: "polish_provider") == "azure_openai" }
+    /// 用户自己的 Azure / Gemini：只直连所选服务，缺配置就报错，绝不改走会员或试用通道。
+    private var directGenerator: TextGenerating? {
+        switch config.string(forKey: "polish_provider") {
+        case "azure_openai": return azureGenerator
+        case GeminiModel.provider: return geminiGenerator
+        default: return nil
+        }
+    }
+    public var usesDirectService: Bool { directGenerator != nil }
+    /// 录音开始时调用：提前建好到润色服务的连接，松手后省去握手等待。
+    public func prewarmConnection() {
+        let endpoint = usesAzure ? config.string(forKey: "azure_openai_endpoint")
+            : usesDirectService ? GeminiTextGenerator.url.absoluteString : nil
+        if let endpoint { AzureEndpoint.prewarm(endpoint, session: session) }
+    }
     public var supportsWebSearch: Bool { (config.string(forKey: "polish_provider") ?? "qwen") == "qwen" }
     public func isConfigured() -> Bool {
         if usesAzure { return (try? AzureTextConfiguration(config: config, task: .polish)) != nil }
+        if usesDirectService { return GeminiTextGenerator.apiKey(config) != nil }
         return !isPolishEnabled() || polishProvider() != nil
     }
 
@@ -136,6 +154,8 @@ public class AIPolisher {
         switch provider {
         case "azure_openai":
             return PolishSelection(provider: "azure_openai", model: config.string(forKey: "azure_openai_deployment"))
+        case GeminiModel.provider:
+            return PolishSelection(provider: GeminiModel.provider, model: GeminiModel.current(config).id)
         case "qwen":
             let saved = config.string(forKey: "qwen_polish_model")
             return PolishSelection(provider: "qwen", model: (saved?.isEmpty == false) ? saved! : "qwen3.6-flash")
@@ -148,6 +168,11 @@ public class AIPolisher {
     }
 
     // MARK: - 术语纠正
+
+    /// 成稿收尾：先按词库纠正，再去掉停顿留下的多余标点。听写和历史重试都走这里。
+    public func finalizeOutput(_ text: String) -> String {
+        PunctuationTidy.clean(applyConfiguredTermCorrections(to: text))
+    }
 
     public func applyConfiguredTermCorrections(to text: String) -> String {
         Self.applyTermCorrections(configuredTermCorrections(), to: text)
@@ -230,13 +255,10 @@ public class AIPolisher {
     }
 
     private func configuredTermCorrections() -> [TermCorrection] {
-        guard let data = try? Data(contentsOf: config.configFileURL),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let items = json["term_corrections"] as? [[String: Any]] else {
-            return []
-        }
+        guard let items = config.loadConfig()["term_corrections"] as? [[String: Any]] else { return [] }
 
         return items.compactMap { item in
+            if let enabled = item["enabled"] as? Bool, !enabled { return nil }
             guard let target = (item["target"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !target.isEmpty else {
                 return nil
@@ -252,11 +274,7 @@ public class AIPolisher {
     }
 
     private func configuredPersonalVocabulary() -> [String] {
-        guard let data = try? Data(contentsOf: config.configFileURL),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return []
-        }
-
+        let json = config.loadConfig()
         var words: [String] = []
         if let entries = json["term_corrections"] as? [[String: Any]] {
             words.append(contentsOf: entries.compactMap { entry in
@@ -310,8 +328,12 @@ public class AIPolisher {
     /// 画像观察期（owner 2026-07-03 定）：画像照常统计、照常写 style_profile.json，
     /// 但注入默认关闭——先观察它总结得准不准，确认后把下面的开关置 true 再生效，
     /// 避免总结错了反而把润色带偏。
-    private func composedPolishSystemPrompt(outputLanguage: OutputLanguage? = nil) -> String {
-        var prompt = cloudASRPolishPrompt
+    ///
+    /// 真正默认生效的两段都来自用户自己的行为，且只在有内容时附加（2026-12-23）：
+    /// - 排版习惯（EditHabits）：用户反复改同一种排版才成立，按场合区分；
+    /// - 可能听错的词（VocabularyHints）：只点名本次转写里可疑的词，由上下文决定改不改。
+    private func composedPolishSystemPrompt(for text: String, outputLanguage: OutputLanguage? = nil) -> String {
+        var prompt = PolishStyle.current(config).systemPrompt
         if let outputLanguage { prompt += Self.outputLanguageSystemSection(for: outputLanguage) }
         // 基线对齐（owner 2026-07-03 实测定）：润色提示词严格回到线上 2.5.1 的组成。
         // 实测发现叠加"保留/不要改"类条款会让模型整体变怂（废话不删、语序不理、口误不修），
@@ -323,40 +345,29 @@ public class AIPolisher {
            let styleSection = StyleProfileStore.promptSection(forAppName: polishLogAppNameProvider?()) {
             prompt += "\n\n" + styleSection
         }
+        if config.bool(forKey: "term_corrections_auto_learn_enabled", defaultValue: true),
+           let habits = EditHabits.load(from: EditHabits.fileURL(for: config))
+               .promptSection(for: SceneCategory.classify(appName: polishLogAppNameProvider?())) {
+            prompt += habits
+        }
+        if let hints = VocabularyHints.promptSection(vocabularyHints(for: text)) { prompt += hints }
         return prompt
+    }
+
+    private func vocabularyHints(for text: String) -> [LearnedCorrection] {
+        let candidates = config.loadConfig()["term_correction_learning_candidates"] as? [[String: Any]] ?? []
+        let observed = candidates.compactMap { item -> LearnedCorrection? in
+            guard let target = item["target"] as? String, let variant = item["variant"] as? String,
+                  !target.isEmpty, !variant.isEmpty else { return nil }
+            return LearnedCorrection(target: target, variant: variant)
+        }
+        let hints = VocabularyHints.find(in: text, words: configuredPersonalVocabulary(), observed: observed)
+        if !hints.isEmpty { debugLog?("Polish: vocabulary hints=\(hints.count)") }
+        return hints
     }
 
     // MARK: - 云端 ASR 后润色
 
-    private let cloudASRPolishPrompt = """
-    你是一个语音转文字的整理助手。用户通过语音输入了一段话，你要把它整理成好读的文本。
-
-    ## 你的角色
-    想象你是用户的表达优化师，用户口述了一段想法，你帮他整理成用户看到结果时应该觉得"这就是我想说的，只是整理得更清楚、便于阅读和理解"。
-
-    ## 可以做的事
-    - 分段：根据语义、语境分段，避免大段文字堆积，让阅读体验更好。
-    - 标点：修正标点符号，让断句更自然。适当使用冒号、分号来连接关联内容
-    - 列表：当你觉得用户表达的语义里包含或者就是并列内容时，或用户说“第一、第二、第三”“一个是、另一个是、最后”，或者明显是在口述步骤/清单/多个独立条目时，你要把其中适合并列的列编号显示。
-    - 去除口语冗余：删掉重复的词、无意义的语气词（"就是"、"然后"、"嗯"等）
-    - 理顺断句：口语中断裂或不通顺的句子，可以根据语义、语境适当的轻微调整语序使其通顺
-    - 数字：口语中的汉字数字转为阿拉伯数字（"两到三次"→"2 到 3 次"，"大概五百块"→"大概 500 块"），但成语、固定搭配除外（"一模一样"、"三心二意"不转）
-    - 明显重复的短语、绕口表达要合并整理，但不要改变用户原意。
-    - “保留用户用词”不等于原样保留口语里的重复结构。对于明显重复、断裂、不顺的表达，要做轻微合并和理顺。
-    - 如果一句话本身已经通顺，可以少改；但如果存在明显重复、语序绕、主语不清，要主动整理到自然可读。
-
-    ## 不能做的事
-    - 不要回答或回应用户说的内容——你不是对话助手，你是用户的表达转写整理工具。即使用户说的是一个问题，也不要给出答案或建议
-    - 同义词不替换："不如"不要改成"不妨"，"想要的效果不一样"不要改成"需求各异"
-    - 不要把口语改成书面语：保留用户自己的说话风格
-    - 不要添加用户没说过的内容，包括总结句、过渡句、小标题
-    - 不要使用加粗、标题等富文本格式
-    - 不要随意更换用户的用词，除非用户用词逻辑不恰当
-    - 不要翻译用户输入的语言种类
-
-    ## 输出格式
-    纯文本，适当分段。并列内容用编号列表。不要加粗、不要加标题。
-    """
 
     /// 用户是否选择了"不优化"（polish_provider == "none"）。
     public static func isPolishDisabled(provider: String?) -> Bool {
@@ -379,7 +390,7 @@ public class AIPolisher {
         """
     }
 
-    static func makeCloudASRPolishUserPrompt(for text: String, outputLanguage: OutputLanguage? = nil) -> String {
+    static func makeCloudASRPolishUserPrompt(for text: String, outputLanguage: OutputLanguage? = nil, style: PolishStyle = .standard) -> String {
         if let outputLanguage {
             return """
             待整理文本：
@@ -390,7 +401,7 @@ public class AIPolisher {
         }
         if shouldUseLanguagePreservingPrompt(for: text) {
             return """
-            Keep the original language. Do not translate. Preserve Chinese and English as they appear. Polish this speech transcript only:
+            Keep the original language. Do not translate. \(style.mixedLanguageInstruction)
             \(text)
             """
         }
@@ -468,10 +479,11 @@ public class AIPolisher {
 
     /// outputLanguage：用户用语音口令要求的目标语言（nil = 照常保留原语言）
     public func polishCloudASROutput(text: String, outputLanguage: OutputLanguage? = nil, onUsage: ((TokenUsage) -> Void)? = nil, completion: @escaping (Result<String, Error>) -> Void) {
-        if usesAzure {
-            let messages = [["role": "system", "content": composedPolishSystemPrompt(outputLanguage: outputLanguage)],
-                            ["role": "user", "content": Self.makeCloudASRPolishUserPrompt(for: text, outputLanguage: outputLanguage)]]
-            azureGenerator.generate(task: outputLanguage == nil ? .polish : .translation, messages: messages, onPartial: nil) { result in
+        let style = PolishStyle.current(config)
+        if let directGenerator {
+            let messages = [["role": "system", "content": composedPolishSystemPrompt(for: text, outputLanguage: outputLanguage)],
+                            ["role": "user", "content": Self.makeCloudASRPolishUserPrompt(for: text, outputLanguage: outputLanguage, style: style)]]
+            directGenerator.generate(task: outputLanguage == nil ? .polish : .translation, messages: messages, onPartial: nil) { result in
                 completion(result.map { output in onUsage?(output.usage); return output.text })
             }
             return
@@ -497,8 +509,8 @@ public class AIPolisher {
 
         debugLog?("Cloud ASR polish provider=\(provider.name) model=\(provider.model)")
 
-        let systemPrompt = composedPolishSystemPrompt(outputLanguage: outputLanguage)
-        let userPrompt = Self.makeCloudASRPolishUserPrompt(for: text, outputLanguage: outputLanguage)
+        let systemPrompt = composedPolishSystemPrompt(for: text, outputLanguage: outputLanguage)
+        let userPrompt = Self.makeCloudASRPolishUserPrompt(for: text, outputLanguage: outputLanguage, style: style)
 
         func makeBody(_ model: String) -> [String: Any] {
             var body: [String: Any] = [
@@ -515,11 +527,11 @@ public class AIPolisher {
                 body["enable_thinking"] = false
             } else if provider.name == "zhipu" {
                 body["temperature"] = 0.1
-                body["max_tokens"] = 2000
+                body["max_tokens"] = Self.maxOutputTokens(textCount: text.count)
                 body["thinking"] = ["type": "disabled"]
             } else {  // doubao
                 body["temperature"] = 0.1
-                body["max_tokens"] = 2000
+                body["max_tokens"] = Self.maxOutputTokens(textCount: text.count)
                 body["thinking"] = ["type": "disabled"]  // 关闭深度思考：润色不需要，且更快
             }
             return body
@@ -549,6 +561,9 @@ public class AIPolisher {
                                           body: makeBody(provider.model), completion: finish)
         }
     }
+
+    /// 输出预算随口述长度增长（中文约 1 字 1～2 token）；仍被截断时按失败处理，输出原文。
+    static func maxOutputTokens(textCount: Int) -> Int { min(4096, max(2000, textCount * 2)) }
 
     /// 按候选顺序尝试润色：403 额度类失败 → 标记该模型并换下一个；其余错误原样返回。
     /// 只在收到明确的 403 时降级——网络断线等传输错误不换模型，避免串行多次超时。
@@ -587,8 +602,8 @@ public class AIPolisher {
         let body: [String: Any] = [
             "model": model,
             "messages": [
-                ["role": "system", "content": composedPolishSystemPrompt(outputLanguage: outputLanguage)],
-                ["role": "user", "content": Self.makeCloudASRPolishUserPrompt(for: text, outputLanguage: outputLanguage)]
+                ["role": "system", "content": composedPolishSystemPrompt(for: text, outputLanguage: outputLanguage)],
+                ["role": "user", "content": Self.makeCloudASRPolishUserPrompt(for: text, outputLanguage: outputLanguage, style: PolishStyle.current(config))]
             ],
             "top_p": 0.8,
             "temperature": 0.7,
@@ -653,6 +668,11 @@ public class AIPolisher {
                    let firstChoice = choices.first,
                    let message = firstChoice["message"] as? [String: Any],
                    let content = message["content"] as? String {
+                    // 到达输出上限：后半段已丢，不能当成完整成稿；按失败处理，由上层输出原文并提示。
+                    if firstChoice["finish_reason"] as? String == "length" {
+                        completion(.failure(PolishError.truncated))
+                        return
+                    }
                     let usage = json["usage"] as? [String: Any]
                     let inputTokens = usage?["prompt_tokens"] as? Int ?? 0
                     let outputTokens = usage?["completion_tokens"] as? Int ?? 0
@@ -728,8 +748,8 @@ public class AIPolisher {
         }
         messages.append(["role": "user", "content": question])
 
-        if usesAzure {
-            azureGenerator.generate(task: .answer, messages: messages.compactMap { $0 as? [String: String] }, onPartial: onPartial) { result in
+        if let directGenerator {
+            directGenerator.generate(task: .answer, messages: messages.compactMap { $0 as? [String: String] }, onPartial: onPartial) { result in
                 completion(result.map { output in onUsage?(output.usage); return output.text })
             }
             return
@@ -915,10 +935,8 @@ public class AIPolisher {
     }
 
     func makePolishLogEntry(asr: String, output: String, durationMs: Int, inputTokens: Int, outputTokens: Int, id: String? = nil, audioFile: String? = nil, kind: String? = nil, thread: String? = nil, asrRouting: ASRRoutingReport? = nil) -> PolishLog {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         return PolishLog(
-            time: formatter.string(from: Date()),
+            time: Self.historyTimestamp(Date()),
             app: polishLogAppNameProvider?() ?? "键盘",
             asr: asr,
             output: output,
@@ -1040,10 +1058,20 @@ public class AIPolisher {
     }
 
     private static func polishLogDate(from raw: String) -> Date? {
+        historyFormatter(timeZone: .current).date(from: raw)
+    }
+
+    /// 历史时间固定用公历写入，与保留期清理的解析口径一致（系统设为佛历/和历时也不会写错年份）。
+    static func historyTimestamp(_ date: Date, timeZone: TimeZone = .current) -> String {
+        historyFormatter(timeZone: timeZone).string(from: date)
+    }
+
+    private static func historyFormatter(timeZone: TimeZone) -> DateFormatter {
         let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        return formatter.date(from: raw)
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter
     }
 
     public enum PolishError: LocalizedError {
@@ -1052,6 +1080,7 @@ public class AIPolisher {
         case parseError
         case apiError(String)   // 服务端返回的业务错误（鉴权/限流等），带真实原因
         case quotaExhausted(String)   // 403 额度类失败（免费额度用完即停/欠费），自动路由靠它降级
+        case truncated                // 达到输出上限，结果不完整
 
         public var errorDescription: String? {
             switch self {
@@ -1060,6 +1089,7 @@ public class AIPolisher {
             case .parseError: return "润色返回无法解析"
             case .apiError(let msg): return msg
             case .quotaExhausted(let msg): return msg
+            case .truncated: return "内容较长，整理结果被截断，已保留原文"
             }
         }
     }

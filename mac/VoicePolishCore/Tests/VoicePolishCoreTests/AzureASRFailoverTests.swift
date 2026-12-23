@@ -24,10 +24,11 @@ final class AzureASRFailoverTests: XCTestCase {
     }
     private func session(preferred: AzureASRKind = .mai, enabled: Bool = true, style: String = "verbatim",
                          health: AzureASRHealth = AzureASRHealth(), primaryTimeout: TimeInterval? = nil,
-                         totalTimeout: TimeInterval? = nil,
+                         totalTimeout: TimeInterval? = nil, hedgeDelay: TimeInterval? = nil,
                          handler: @escaping (AzureASRKind, String?, [Float], @escaping (Result<TranscriptionResult, Error>) -> Void) -> AIRequestCancelling?) -> AzureASRFailoverSession {
         AzureASRFailoverSession(preferred: preferred, enabled: enabled, scope: "test-resource", health: health,
-                               maiStyle: style, primaryTimeout: primaryTimeout, totalTimeout: totalTimeout) { kind, style in
+                               maiStyle: style, primaryTimeout: primaryTimeout, totalTimeout: totalTimeout,
+                               hedgeDelay: hedgeDelay) { kind, style in
             Transcriber { samples, done in handler(kind, style, samples, done) }
         }
     }
@@ -228,5 +229,118 @@ final class AzureASRFailoverTests: XCTestCase {
         s.setCompletionBudget(audioSeconds: 1)
         result(s) { if case .success = $0 { XCTFail() } }
         result(s) { if case .success = $0 { XCTFail() } }
+    }
+
+    // MARK: - 主识别变慢时备用抢跑
+
+    func testSlowPrimaryIsRacedByBackupAndFirstCompleteResultWins() {
+        let request = Request()
+        let health = AzureASRHealth()
+        let s = session(health: health, primaryTimeout: 5, hedgeDelay: 0.03) { kind, _, _, done in
+            if kind == .mai { return request }
+            done(.success(.init(text: "backup"))); return nil
+        }
+        let started = Date()
+        result(s) { XCTAssertEqual(try? $0.get().text, "backup") }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1, "不应等到主识别超时")
+        XCTAssertTrue(request.cancelled)
+        XCTAssertEqual(s.report.usedModels, [AzureASRKind.speechFast.rawValue])
+        XCTAssertEqual(s.report.events.count, 1)
+    }
+
+    func testPrimaryStillWinsWhenItReturnsBeforeHedgedBackup() {
+        let backup = Request()
+        let s = session(primaryTimeout: 5, hedgeDelay: 0.02) { kind, _, _, done in
+            guard kind == .mai else { return backup }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) { done(.success(.init(text: "primary"))) }
+            return nil
+        }
+        result(s) { XCTAssertEqual(try? $0.get().text, "primary") }
+        XCTAssertTrue(backup.cancelled)
+        XCTAssertEqual(s.report.usedModels, [AzureASRKind.mai.rawValue])
+        XCTAssertTrue(s.report.events.isEmpty, "主识别最终胜出，不应提示已切换")
+    }
+
+    func testFastPrimaryNeverStartsBackup() {
+        var kinds: [AzureASRKind] = []
+        let s = session(hedgeDelay: 0.05) { kind, _, _, done in
+            kinds.append(kind); done(.success(.init(text: "ok"))); return nil
+        }
+        result(s) { _ in }
+        Thread.sleep(forTimeInterval: 0.12)
+        XCTAssertEqual(kinds, [.mai])
+    }
+
+    func testHedgedBackupFailureKeepsWaitingForPrimary() {
+        let s = session(primaryTimeout: 5, hedgeDelay: 0.02) { kind, _, _, done in
+            if kind == .mai {
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) { done(.success(.init(text: "primary"))) }
+            } else { done(.failure(self.http(503))) }
+            return nil
+        }
+        result(s) { XCTAssertEqual(try? $0.get().text, "primary") }
+    }
+
+    func testEmptyHedgedBackupDoesNotDiscardPendingPrimarySpeech() {
+        let s = session(primaryTimeout: 5, hedgeDelay: 0.02) { kind, _, _, done in
+            if kind == .mai {
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) { done(.success(.init(text: "primary"))) }
+            } else { done(.success(.init(text: ""))) }
+            return nil
+        }
+        result(s) { XCTAssertEqual(try? $0.get().text, "primary") }
+    }
+
+    func testEmptyBackupIsAcceptedWhenPrimaryThenTimesOut() {
+        var backups = 0
+        let s = session(primaryTimeout: 0.1, hedgeDelay: 0.02) { kind, _, _, done in
+            if kind == .speechFast { backups += 1; done(.success(.init(text: ""))) }
+            return nil
+        }
+        result(s) { XCTAssertEqual(try? $0.get().text, "", "备用已确认没有语音，不应报识别失败") }
+        XCTAssertEqual(backups, 1)
+    }
+
+    func testPrimaryFailureWhileHedgedReusesRunningBackup() {
+        var backups = 0
+        let s = session(primaryTimeout: 0.06, hedgeDelay: 0.02) { kind, _, _, done in
+            guard kind == .speechFast else { return nil }
+            backups += 1
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { done(.success(.init(text: "backup"))) }
+            return nil
+        }
+        result(s) { XCTAssertEqual(try? $0.get().text, "backup") }
+        XCTAssertEqual(backups, 1, "已在途的备用请求不应重复上传")
+    }
+
+    func testDisabledRecoveryNeverHedges() {
+        var kinds: [AzureASRKind] = []
+        let s = session(enabled: false, hedgeDelay: 0.02) { kind, _, _, done in
+            kinds.append(kind)
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.12) { done(.success(.init(text: "ok"))) }
+            return nil
+        }
+        result(s) { XCTAssertEqual(try? $0.get().text, "ok") }
+        XCTAssertEqual(kinds, [.mai])
+    }
+
+    func testCancellationStopsBothHedgedRequests() {
+        let primary = Request(), backup = Request()
+        let hedged = expectation(description: "backup started"), done = expectation(description: "cancelled")
+        let s = session(primaryTimeout: 5, hedgeDelay: 0.02) { kind, _, _, _ in
+            if kind == .mai { return primary }
+            hedged.fulfill(); return backup
+        }
+        let handle = s.transcribe(samples: [0.1], sampleRate: 16000) { _ in done.fulfill() }
+        wait(for: [hedged], timeout: 2); handle?.cancel(); wait(for: [done], timeout: 2)
+        XCTAssertTrue(primary.cancelled); XCTAssertTrue(backup.cancelled)
+    }
+
+    func testHedgeDelayGrowsWithAudioButStaysBelowPrimaryTimeout() {
+        XCTAssertEqual(AzureASRFailoverSession.hedgeDelay(audioSeconds: 6), 4.1, accuracy: 0.01)
+        for seconds in stride(from: 1.0, through: 600, by: 20) {
+            XCTAssertLessThan(AzureASRFailoverSession.hedgeDelay(audioSeconds: seconds),
+                              AzureASRFailoverSession.primaryTimeout(audioSeconds: seconds))
+        }
     }
 }

@@ -197,6 +197,13 @@ public final class CloudASRTranscriber {
         recovery.setCompletionBudget(audioSeconds: audioSeconds)
     }
 
+    /// 录音开始时调用：提前建好到识别服务的连接。
+    public func prewarmConnection() {
+        guard let kind = currentVersion().azureKind,
+              let endpoint = config.string(forKey: kind == .openAI ? "azure_openai_endpoint" : "azure_speech_endpoint") else { return }
+        AzureEndpoint.prewarm(endpoint, session: session)
+    }
+
     public func cancelPendingRequests() {
         requestLock.lock()
         requestGeneration += 1

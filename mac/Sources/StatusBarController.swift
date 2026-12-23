@@ -123,6 +123,18 @@ class StatusBarController: NSObject, NSMenuDelegate {
             let item = menu.addItem(withTitle: title, action: #selector(copyRecentResult(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = entry
+            // 按住 ⌥ 时同一行换成「复制原文」，菜单不变长。
+            if let original = entry.original {
+                let raw = menu.addItem(withTitle: "复制原文 · " + title, action: #selector(copyRecentOriginal(_:)), keyEquivalent: "")
+                raw.target = self
+                raw.representedObject = entry
+                raw.isAlternate = true
+                raw.keyEquivalentModifierMask = .option
+                raw.toolTip = String(original.prefix(200))
+            }
+        }
+        if visible.contains(where: { $0.original != nil }) {
+            menu.addItem(withTitle: "点按复制结果，按住 ⌥ 复制原文", action: nil, keyEquivalent: "").isEnabled = false
         }
         menu.addItem(.separator())
         let preview = menu.addItem(withTitle: "显示文字预览", action: #selector(toggleRecentPreview), keyEquivalent: "")
@@ -137,6 +149,13 @@ class StatusBarController: NSObject, NSMenuDelegate {
               recentResults.contains(entry), RecentTranscriptionResults.isCurrent(entry, retention: recentRetention) else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(entry.text, forType: .string)
+    }
+
+    @objc private func copyRecentOriginal(_ sender: NSMenuItem) {
+        guard let entry = sender.representedObject as? RecentTranscriptionResults.Item, let original = entry.original,
+              recentResults.contains(entry), RecentTranscriptionResults.isCurrent(entry, retention: recentRetention) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(original, forType: .string)
     }
 
     @objc private func toggleRecentPreview() {

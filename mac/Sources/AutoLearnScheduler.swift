@@ -76,6 +76,8 @@ final class AutoLearnScheduler {
             return
         }
 
+        learnWobblyTerms(from: logs, state: &state)
+
         // 从成稿挖词默认停用（2026-09-11）：成稿是识别+润色自己的输出，已认对的词加进词表没增益，
         // 认错的写法（Claude 听成 Cloud）反而被当成常用词越学越牢，还挖进 in/Pro/Max 这类通用词占名额。
         if config.bool(forKey: "vocab_mining_enabled", defaultValue: false) {
@@ -86,7 +88,8 @@ final class AutoLearnScheduler {
 
     // MARK: - 词汇挖掘
 
-    private func mineVocabulary(from logs: [AIPolisher.PolishLog], state: inout State) {
+    /// 词库、热词里已有的词，以及自动词；顺带把用户删掉的自动词记入永不再学。
+    private func knownWords(state: inout State) -> (existing: Set<String>, autoCount: Int) {
         let entries = (config.loadConfig()["term_corrections"] as? [[String: Any]]) ?? []
 
         // 已有词：词库正写+误写 + 内置/自定义热词（currentWords 已合并三来源）
@@ -113,6 +116,43 @@ final class AutoLearnScheduler {
             debugLog?("AutoLearn: 用户删过、不再学：count=\(deleted.count)")
         }
 
+        return (existing, autoTargets.count)
+    }
+
+    /// 时对时错的词（整理时反复被改正，或历史里有两种相近写法）加进词库，让识别和整理都更偏向正确写法。
+    /// 不带误写规则，所以不会做全局替换；词库页可删，删过不再学。
+    private func learnWobblyTerms(from logs: [AIPolisher.PolishLog], state: inout State) {
+        let known = knownWords(state: &state)
+        let samples = logs.filter { !$0.isAsk && !$0.asr.isEmpty && !$0.output.isEmpty }
+            .map { WobblyTermMiner.Sample(asr: $0.asr, output: $0.output) }
+        let words = WobblyTermMiner.terms(from: samples, existingLowercased: known.existing,
+                                          dismissedLowercased: Set(state.dismissedWords.map(norm)),
+                                          capacity: autoWordCap - known.autoCount, isCommonWord: Self.isCommonWord)
+        debugLog?("AutoLearn: 从 \(samples.count) 条历史里新学 \(words.count) 个时对时错的词")
+        guard !words.isEmpty else { return }
+        state.minedWords.append(contentsOf: words)
+        appendAutoEntries(words)
+    }
+
+    /// 系统自带英文词典里的小写词。专名只以大写出现，不算常用词。
+    private static let dictionary: Set<String> = {
+        guard let text = try? String(contentsOfFile: "/usr/share/dict/words", encoding: .utf8) else { return [] }
+        return Set(text.split(separator: "\n").lazy.filter { $0.first?.isLowercase == true }.map(String.init))
+    }()
+
+    private static func isCommonWord(_ word: String) -> Bool {
+        let word = word.lowercased()
+        if dictionary.contains(word) { return true }
+        // 词典不收复数和时态变化
+        for ending in ["s", "es", "ed", "d", "ing"] where word.count > ending.count + 2 && word.hasSuffix(ending) {
+            let stem = String(word.dropLast(ending.count))
+            if dictionary.contains(stem) || dictionary.contains(stem + "e") { return true }
+        }
+        return false
+    }
+
+    private func mineVocabulary(from logs: [AIPolisher.PolishLog], state: inout State) {
+        let known = knownWords(state: &state)
         let samples = logs.compactMap { log -> VocabularyMiner.Sample? in
             let text = log.output.trimmingCharacters(in: .whitespacesAndNewlines)
             guard text.count >= 2 else { return nil }
@@ -121,9 +161,9 @@ final class AutoLearnScheduler {
 
         let newWords = VocabularyMiner.newWords(
             from: samples,
-            existingLowercased: existing,
+            existingLowercased: known.existing,
             dismissedLowercased: Set(state.dismissedWords.map(norm)),
-            remainingCapacity: autoWordCap - autoTargets.count
+            remainingCapacity: autoWordCap - known.autoCount
         )
         guard !newWords.isEmpty else { return }
 

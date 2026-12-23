@@ -255,8 +255,8 @@ final class MouseHoldToTalkManager {
         }
         guard !isRecording() else { debugLog?("down ignored: already recording"); return }
         // 带修饰键的点击（⌘点开新标签、⇧点选区）和双击的第二下都不碰，避免和系统手势打架
-        guard event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { debugLog?("down ignored: modifiers"); return }
-        guard event.clickCount <= 1 else { debugLog?("down ignored: clickCount=\(event.clickCount)"); return }
+        guard event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return }
+        guard event.clickCount <= 1 else { return }
         guard let cg = event.cgEvent else { debugLog?("down ignored: no cgEvent"); return }
 
         let point = cg.location
@@ -290,7 +290,6 @@ final class MouseHoldToTalkManager {
                 ?? MouseHoldToTalkSettings.lockArmDistance
         )
         press = current
-        debugLog?("down #\(current.id) at \(TextInputLocator.fmt(point)) app=\(current.appName)")
 
         let pressID = current.id
         axQueue.asyncAfter(deadline: .now() + MouseHoldToTalkSettings.warmUpDelay) { [weak self] in
@@ -534,7 +533,6 @@ final class MouseHoldToTalkManager {
             return
         }
         if moved > MouseHoldToTalkSettings.moveTolerance {
-            debugLog?("press #\(current.id) moved \(Int(moved))pt → treated as drag")
             cancelPending()
             press = nil
         }
@@ -576,9 +574,8 @@ final class MouseHoldToTalkManager {
                 onHoldGestureEnded?(false)
                 onStop()
             }
-        } else {
-            debugLog?("release #\(current.id) (\(source)) before threshold → plain click")
         }
+        // 普通点击不记日志：每次点击都写坐标和前台 App 既是隐私痕迹，也会把有用的耗时记录挤掉。
     }
 
     /// 硬件层的左键状态。合成「松开」只污染会话层状态（NSEvent.pressedMouseButtons 立刻变 0），

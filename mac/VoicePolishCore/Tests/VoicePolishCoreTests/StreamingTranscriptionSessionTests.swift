@@ -209,4 +209,81 @@ final class StreamingTranscriptionSessionTests: XCTestCase {
         releaseCommit?()  // 放行在途段 → 触发收尾
         wait(for: [finished], timeout: 3)
     }
+
+    // MARK: - 松手时尾巴与在途段并行识别
+
+    /// 让一段提交停在途中，返回放行它的闭包。
+    private func sessionWithInFlightCommit(_ snapshot: [Float],
+                                           tail: @escaping StreamingTranscriptionSession.TailTranscriber)
+        -> (session: StreamingTranscriptionSession, chunk: () -> [Float], release: (Result<String, Error>) -> Void) {
+        let started = expectation(description: "commit started")
+        var samples: [Float] = []
+        var done: ((Result<String, Error>) -> Void)?
+        let session = StreamingTranscriptionSession(chunkTranscriber: { chunk, completion in
+            samples = chunk; done = completion; started.fulfill()
+        }, tailTranscriber: tail)
+        session.ingest(snapshot: snapshot)
+        wait(for: [started], timeout: 3)
+        return (session, { samples }, { done?($0) })
+    }
+
+    func testFinishSubmitsTailBeforeInFlightCommitReturns() {
+        let snapshot = speechWithPauses(blocks: 3)
+        let tailStarted = expectation(description: "tail submitted while the commit is still in flight")
+        var tailCount = 0
+        let flight = sessionWithInFlightCommit(snapshot) { samples, done in
+            tailCount = samples.count; tailStarted.fulfill(); done(.success("尾"))
+        }
+        let finished = expectation(description: "finished")
+        flight.session.finish(finalSamples: snapshot) {
+            XCTAssertEqual(try? $0.get(), "C尾"); finished.fulfill()
+        }
+        wait(for: [tailStarted], timeout: 1)
+        XCTAssertEqual(tailCount, snapshot.count - flight.chunk().count, "尾巴只含在途段之后的音频")
+        flight.release(.success("C"))
+        wait(for: [finished], timeout: 2)
+    }
+
+    func testEmptyInFlightCommitIsRecognizedAgainTogetherWithTail() {
+        let snapshot = speechWithPauses(blocks: 3)
+        var tails: [Int] = []
+        let flight = sessionWithInFlightCommit(snapshot) { samples, done in
+            tails.append(samples.count); done(.success(tails.count == 1 ? "尾" : "整段"))
+        }
+        let finished = expectation(description: "finished")
+        flight.session.finish(finalSamples: snapshot) {
+            XCTAssertEqual(try? $0.get(), "整段"); finished.fulfill()
+        }
+        flight.release(.success(""))
+        wait(for: [finished], timeout: 2)
+        XCTAssertEqual(tails, [snapshot.count - flight.chunk().count, snapshot.count])
+    }
+
+    func testSilentTailAfterInFlightCommitIsMergedOnlyOnce() {
+        let snapshot = speechWithPauses(blocks: 3)
+        var tails: [Int] = []
+        let flight = sessionWithInFlightCommit(snapshot) { samples, done in
+            tails.append(samples.count)
+            done(tails.count == 1 ? .failure(CloudASRTranscriber.TranscriptionError.noSpeech) : .success("C 完整"))
+        }
+        let finished = expectation(description: "finished")
+        flight.session.finish(finalSamples: snapshot) {
+            XCTAssertEqual(try? $0.get(), "C 完整"); finished.fulfill()
+        }
+        flight.release(.success("C"))
+        wait(for: [finished], timeout: 2)
+        XCTAssertEqual(tails, [snapshot.count - flight.chunk().count, snapshot.count])
+    }
+
+    func testCancelDuringParallelFinishCompletesOnce() {
+        let snapshot = speechWithPauses(blocks: 3)
+        let flight = sessionWithInFlightCommit(snapshot) { _, done in done(.success("尾")) }
+        let finished = expectation(description: "finished"); finished.assertForOverFulfill = true
+        flight.session.finish(finalSamples: snapshot) {
+            if case .success = $0 { XCTFail("cancelled") }; finished.fulfill()
+        }
+        flight.session.cancel()
+        flight.release(.success("C"))
+        wait(for: [finished], timeout: 2)
+    }
 }

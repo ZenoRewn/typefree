@@ -7,8 +7,8 @@ import Foundation
 /// - 录音中定期 ingest(整段快照)。在 [已提交位置, 活边缘-安全边距] 内找停顿，凑够 ~9s 就提交一段；
 ///   同一时刻只允许一段在途（识别 ~2s 足以跟上语速），避免复杂的乱序与并发。
 /// - 某段识别为空/无语音 → 不推进已提交位置，这段音频自然并入下一段（前向合并），绝不丢内容。
-/// - finish(最终整段) 时：等在途段完成，再把剩余尾巴走 tailTranscriber（末尾分段+无语音恢复），
-///   与前面已识别的文字按顺序拼接。
+/// - finish(最终整段) 时：剩余尾巴立刻走 tailTranscriber（末尾分段+无语音恢复），不等在途段回来；
+///   两边都到齐后按顺序拼接。在途段若为空/失败，则把它和尾巴合在一起重新识别，绝不丢内容。
 /// - 全程无停顿（连续说话）→ 录音中不提交，退化为「松手后整段识别」，与原行为一致。
 public final class StreamingTranscriptionSession {
 
@@ -36,11 +36,19 @@ public final class StreamingTranscriptionSession {
     private var committedIndex = 0        // 此前的音频都已识别、文字已入 texts
     private var lastCommitStart = 0
     private var committedTexts: [String] = []
-    private var committing = false        // 是否有一段在途
+    private var inFlightCut: Int?         // 在途段的结束位置；nil = 没有在途段
     private var lastEmptyCut = -1         // 上次提交返回空的切点（下次要越过它）
     private var finished = false
     private var cancelled = false
-    private var pendingFinish: (finalSamples: [Float], completion: (Result<String, Error>) -> Void)?
+    private var parallelFinish: ParallelFinish?
+
+    /// 松手时仍有一段在途：尾巴已先行提交，等两边都有结果。
+    private struct ParallelFinish {
+        let finalSamples: [Float]
+        let completion: (Result<String, Error>) -> Void
+        var commitSucceeded = false
+        var tail: Result<String, Error>?
+    }
 
     public init(chunkTranscriber: @escaping ChunkTranscriber, tailTranscriber: @escaping TailTranscriber) {
         self.chunkTranscriber = chunkTranscriber
@@ -57,12 +65,24 @@ public final class StreamingTranscriptionSession {
         queue.async {
             guard !self.cancelled else { completion(.failure(URLError(.cancelled))); return }
             self.finished = true
-            if self.committing {
-                // 有段在途：等它回来再收尾（见 handleCommitResult）
-                self.pendingFinish = (finalSamples, completion)
+            guard let cut = self.inFlightCut, cut < finalSamples.count else {
+                if self.inFlightCut != nil {
+                    // 在途段已覆盖到末尾，没有单独的尾巴可先发
+                    self.parallelFinish = ParallelFinish(finalSamples: finalSamples, completion: completion, tail: .success(""))
+                } else {
+                    self.runFinish(finalSamples: finalSamples, completion: completion)
+                }
                 return
             }
-            self.runFinish(finalSamples: finalSamples, completion: completion)
+            let tail = Array(finalSamples[cut...])
+            self.log("stream finish: 已提交\(self.committedTexts.count)段+1段在途, 尾巴\(Self.seconds(tail.count))s")
+            self.parallelFinish = ParallelFinish(finalSamples: finalSamples, completion: completion)
+            self.tailTranscriber(tail) { result in
+                self.queue.async {
+                    self.parallelFinish?.tail = result
+                    self.resolveParallelFinish()
+                }
+            }
         }
     }
 
@@ -70,15 +90,15 @@ public final class StreamingTranscriptionSession {
         queue.async {
             self.cancelled = true
             self.finished = true
-            self.pendingFinish?.completion(.failure(URLError(.cancelled)))
-            self.pendingFinish = nil
+            self.parallelFinish?.completion(.failure(URLError(.cancelled)))
+            self.parallelFinish = nil
         }
     }
 
     // MARK: - 提交（录音中）
 
     private func tryCommit(snapshot: [Float]) {
-        guard !finished, !committing else { return }
+        guard !finished, inFlightCut == nil else { return }
         let sr = Double(Self.sampleRate)
         let liveEnd = snapshot.count - Int(Self.liveMarginSeconds * sr)
         let minChunk = Int(Self.minCommitSeconds * sr)
@@ -95,7 +115,7 @@ public final class StreamingTranscriptionSession {
             .min { abs($0 - target) < abs($1 - target) }
         guard let cut = cut else { return }
 
-        committing = true
+        inFlightCut = cut
         let chunk = Array(snapshot[committedIndex..<cut])
         let from = committedIndex
         log("stream commit [\(String(format: "%.1f", Double(from)/sr))-\(String(format: "%.1f", Double(cut)/sr))s]")
@@ -106,33 +126,44 @@ public final class StreamingTranscriptionSession {
 
     private func handleCommitResult(cut: Int, result: Result<String, Error>) {
         guard !cancelled else { return }
-        committing = false
+        inFlightCut = nil
         switch result {
         case .success(let text) where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
             committedTexts.append(text)
             lastCommitStart = committedIndex
             committedIndex = cut
             lastEmptyCut = -1
+            parallelFinish?.commitSucceeded = true
         default:
             // 空/无语音/失败：不推进，这段音频并入后续（前向合并）；越过此切点避免反复选它
             lastEmptyCut = cut
             log("stream commit empty/failed, will merge forward")
         }
         onCommitProcessed?(committedIndex)
-        // 若收尾在等在途段，现在补做
-        if let pending = pendingFinish {
-            pendingFinish = nil
+        guard let pending = parallelFinish else { return }
+        if pending.commitSucceeded {
+            resolveParallelFinish()
+        } else {
+            // 在途段没识别出来：放弃先行的尾巴结果，从该段起点整体重新识别
+            parallelFinish = nil
             runFinish(finalSamples: pending.finalSamples, completion: pending.completion)
         }
     }
 
     // MARK: - 收尾（松手）
 
+    /// 在途段与先行尾巴都到齐后拼接输出。
+    private func resolveParallelFinish() {
+        guard !cancelled, let pending = parallelFinish, pending.commitSucceeded, let tail = pending.tail else { return }
+        parallelFinish = nil
+        completeFinish(finalSamples: pending.finalSamples, committed: committedTexts, tail: tail, completion: pending.completion)
+    }
+
     private func runFinish(finalSamples: [Float], completion: @escaping (Result<String, Error>) -> Void) {
         let start = min(committedIndex, finalSamples.count)
         let tail = Array(finalSamples[start..<finalSamples.count])
         let committed = committedTexts
-        log("stream finish: 已提交\(committed.count)段, 尾巴\(String(format: "%.1f", Double(tail.count)/Double(Self.sampleRate)))s")
+        log("stream finish: 已提交\(committed.count)段, 尾巴\(Self.seconds(tail.count))s")
 
         // 尾巴为空（极少见：全部已提交且刚好切到末尾）→ 直接返回已提交文字
         guard !tail.isEmpty else {
@@ -143,25 +174,28 @@ public final class StreamingTranscriptionSession {
         tailTranscriber(tail) { result in
             self.queue.async {
                 guard !self.cancelled else { completion(.failure(URLError(.cancelled))); return }
-                switch result {
-                case .success(let tailText):
-                    completion(.success(Self.join(committed + [tailText])))
-                case .failure(let error):
-                    // A quiet tail can be reported as noSpeech. Include the last
-                    // known spoken segment and replace that segment's text once,
-                    // rather than guessing the tail was silent or duplicating it.
-                    if case CloudASRTranscriber.TranscriptionError.noSpeech = error, !committed.isEmpty {
-                        self.recoverNoSpeechTail(finalSamples: finalSamples, committed: committed, completion: completion)
-                        return
-                    }
-                    if committed.isEmpty {
-                        completion(.failure(error))
-                    } else {
-                        completion(.failure(IncompleteTranscriptionError(
-                            partialResult: TranscriptionResult(text: Self.join(committed), completeness: .incomplete),
-                            underlying: error)))
-                    }
-                }
+                self.completeFinish(finalSamples: finalSamples, committed: committed, tail: result, completion: completion)
+            }
+        }
+    }
+
+    private func completeFinish(finalSamples: [Float], committed: [String], tail: Result<String, Error>,
+                                completion: @escaping (Result<String, Error>) -> Void) {
+        switch tail {
+        case .success(let tailText):
+            completion(.success(Self.join(committed + [tailText])))
+        case .failure(let error):
+            // A quiet tail can be reported as noSpeech. Include the last
+            // known spoken segment and replace that segment's text once,
+            // rather than guessing the tail was silent or duplicating it.
+            if case CloudASRTranscriber.TranscriptionError.noSpeech = error, !committed.isEmpty {
+                recoverNoSpeechTail(finalSamples: finalSamples, committed: committed, completion: completion)
+            } else if committed.isEmpty {
+                completion(.failure(error))
+            } else {
+                completion(.failure(IncompleteTranscriptionError(
+                    partialResult: TranscriptionResult(text: Self.join(committed), completeness: .incomplete),
+                    underlying: error)))
             }
         }
     }
@@ -184,6 +218,10 @@ public final class StreamingTranscriptionSession {
 
     static func join(_ parts: [String]) -> String {
         TranscriptJoiner.join(parts)
+    }
+
+    private static func seconds(_ samples: Int) -> String {
+        String(format: "%.1f", Double(samples) / Double(sampleRate))
     }
 
     private func log(_ msg: String) { debugLog?(msg) }

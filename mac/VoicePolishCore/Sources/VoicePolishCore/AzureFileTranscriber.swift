@@ -99,8 +99,8 @@ public final class AzureFileTranscriber: FileTranscribing {
             }
             let transport = self.transport, maxAttempts = self.maxAttempts
             return settings.auth.send(request, keyHeader: kind == .openAI ? "api-key" : "Ocp-Apim-Subscription-Key",
-                                      using: { transport.send($0, maxAttempts: maxAttempts, completion: finish) },
-                                      failure: { finish(.failure($0)) })
+                                      using: { transport.send($0, maxAttempts: maxAttempts, completion: $1) },
+                                      completion: finish)
         } catch { completion(.failure(error)); return nil }
     }
 }

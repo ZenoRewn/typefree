@@ -24,8 +24,7 @@ public final class AzureTextGenerator: TextGenerating {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue(streaming ? "text/event-stream" : "application/json", forHTTPHeaderField: "Accept")
-            request.timeoutInterval = task == .answer ? 90 : 60
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let deadline = Date().addingTimeInterval(Self.timeout(task: task, textCount: messages.last?["content"]?.count ?? 0))
             let decoder = AzureChatStreamDecoder(onPartial: onPartial)
             let started = Date()
             func finish(_ result: Result<AzureHTTPResponse, Error>) {
@@ -38,10 +37,37 @@ public final class AzureTextGenerator: TextGenerating {
                 })
             }
             let transport = self.transport
-            return profile.auth.send(request, keyHeader: "api-key",
-                                     using: { transport.send($0, onData: streaming ? { decoder.append($0) } : nil, completion: finish) },
-                                     failure: { finish(.failure($0)) })
+            let memoryKey = profile.url.absoluteString + "|" + profile.deployment
+            // Tidying a transcript needs no hidden reasoning, and that reasoning is most of the wait.
+            // Supported values differ per model, so step down on HTTP 400 and remember what worked.
+            let efforts: [String?] = profile.reasoning && task != .answer
+                ? AzureReasoningEffort.candidates(config: config, key: memoryKey) : [nil]
+            let relay = AzureRelayCall()
+            func attempt(_ index: Int) throws {
+                var body = body
+                if let effort = efforts[index] { body["reasoning_effort"] = effort }
+                var request = request
+                request.timeoutInterval = max(0.1, deadline.timeIntervalSinceNow)
+                request.httpBody = try JSONSerialization.data(withJSONObject: body)
+                relay.set(profile.auth.send(request, keyHeader: "api-key",
+                    using: { transport.send($0, onData: streaming ? { decoder.append($0) } : nil, completion: $1) },
+                    completion: { result in
+                        if case .failure(AzureServiceError.http(400, _, _, _)) = result, index + 1 < efforts.count {
+                            do { try attempt(index + 1) } catch { finish(.failure(error)) }
+                            return
+                        }
+                        if case .success = result, efforts.first == "none", efforts.count > 1 { AzureReasoningEffort.remember(efforts[index], key: memoryKey) }
+                        finish(result)
+                    }), step: index)
+            }
+            try attempt(0)
+            return relay
         } catch { completion(.failure(error)); return nil }
+    }
+
+    /// Past this point the user gets the unpolished text instead of waiting on a stalled request.
+    static func timeout(task: TextGenerationTask, textCount: Int) -> TimeInterval {
+        task == .answer ? 90 : min(60, 20 + Double(textCount) * 0.04)
     }
 
     static func parse(_ data: Data) throws -> TextGenerationResult {
@@ -61,6 +87,47 @@ public final class AzureTextGenerator: TextGenerating {
     }
 }
 
+/// Which `reasoning_effort` a deployment accepts, learned in-process. Nothing is persisted.
+enum AzureReasoningEffort {
+    static let configKey = "azure_openai_polish_reasoning_effort"
+    private static let lock = NSLock()
+    private static var accepted: [String: String?] = [:]
+
+    /// The explicit setting wins ("default" leaves the choice to the service); otherwise fastest first.
+    static func candidates(config: VoicePolishConfig, key: String) -> [String?] {
+        if let value = config.string(forKey: configKey)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !value.isEmpty {
+            return value == "default" ? [nil] : [value, nil]
+        }
+        lock.lock(); defer { lock.unlock() }
+        if let known = accepted[key] { return [known] }
+        return ["none", "minimal", "low", nil]
+    }
+    static func remember(_ effort: String?, key: String) {
+        lock.lock(); defer { lock.unlock() }
+        accepted[key] = .some(effort)
+    }
+}
+
+/// Cancels whichever step of a multi-step request is current.
+private final class AzureRelayCall: AIRequestCancelling, @unchecked Sendable {
+    private let lock = NSLock()
+    private var inner: AIRequestCancelling?
+    private var step = -1
+    private var cancelled = false
+    func set(_ call: AIRequestCancelling, step: Int) {
+        lock.lock()
+        // A fast failure can start the next step before the previous call is stored.
+        if step > self.step { self.step = step; inner = call }
+        let stop = cancelled
+        lock.unlock()
+        if stop { call.cancel() }
+    }
+    func cancel() {
+        lock.lock(); cancelled = true; let call = inner; lock.unlock()
+        call?.cancel()
+    }
+}
+
 /// Incremental UTF-8/SSE decoder. A transport EOF without a successful terminal
 /// event is an incomplete response, even if some text has already been displayed.
 final class AzureChatStreamDecoder {
@@ -72,7 +139,10 @@ final class AzureChatStreamDecoder {
     private var done = false
     private var failure: Error?
     private let onPartial: ((String) -> Void)?
-    init(onPartial: ((String) -> Void)?) { self.onPartial = onPartial }
+    private let requiresDoneMarker: Bool
+    init(onPartial: ((String) -> Void)?, requiresDoneMarker: Bool = true) {
+        self.onPartial = onPartial; self.requiresDoneMarker = requiresDoneMarker
+    }
 
     func append(_ data: Data) {
         guard failure == nil else { return }
@@ -113,7 +183,7 @@ final class AzureChatStreamDecoder {
 
     func finish() throws -> TextGenerationResult {
         if let failure { throw failure }
-        guard done, reason == "stop" else { throw AzureServiceError.incomplete }
+        guard done || !requiresDoneMarker, reason == "stop" else { throw AzureServiceError.incomplete }
         let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !content.isEmpty else { throw AzureServiceError.invalidResponse }
         return TextGenerationResult(text: content, usage: usage)

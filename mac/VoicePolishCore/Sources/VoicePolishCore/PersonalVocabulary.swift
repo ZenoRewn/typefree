@@ -83,10 +83,6 @@ public enum PersonalVocabulary {
     }
 
     private static func loadRawConfig() -> [String: Any] {
-        guard let data = try? Data(contentsOf: VoicePolishConfig.shared.configFileURL),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return [:]
-        }
-        return json
+        VoicePolishConfig.shared.loadConfig()
     }
 }

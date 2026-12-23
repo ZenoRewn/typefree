@@ -10,6 +10,8 @@ public enum AzureASRKind: String, CaseIterable {
 public enum AzureServiceError: LocalizedError {
     case configuration(String)
     case http(status: Int, code: String?, requestID: String?, retryAfter: TimeInterval?)
+    /// The Entra token was issued by another tenant than the one owning the resource.
+    case tenantMismatch
     case invalidResponse
     case contentFiltered
     case incomplete
@@ -21,6 +23,7 @@ public enum AzureServiceError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .configuration(let message), .invalidAudio(let message): return message
+        case .tenantMismatch: return "登录的租户与 Azure 资源所在租户不同，请到「模型 → Azure 连接」选择资源所在的租户后重试"
         case .invalidResponse: return "Azure 返回了无法解析的结果"
         case .contentFiltered: return "Azure 内容过滤阻止了本次请求，未输出不完整文本"
         case .incomplete: return "Azure 输出未完成，请缩短输入或提高输出预算后重试"
@@ -63,6 +66,19 @@ public enum AzureEndpoint {
         guard let url = parts.url else { throw AzureServiceError.configuration("Azure endpoint 格式无效") }
         return url
     }
+
+    /// Opens the TLS connection while the user is still speaking, so the request after release
+    /// can reuse it. Carries no credentials, audio or text; the response is ignored.
+    static func prewarm(_ raw: String, session: URLSession) {
+        guard var parts = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              parts.scheme?.lowercased() == "https", let host = parts.host, !host.isEmpty,
+              parts.user == nil, parts.password == nil else { return }
+        parts.path = "/"; parts.query = nil; parts.fragment = nil
+        guard let url = parts.url else { return }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        request.httpMethod = "HEAD"
+        session.dataTask(with: request).resume()
+    }
 }
 
 struct AzureTextConfiguration {
@@ -83,8 +99,8 @@ struct AzureTextConfiguration {
 }
 
 enum AzureConfiguration {
-    /// Injection point for tests; production reuses one cached CLI provider per tenant.
-    static var tokenProvider: (String?) -> AzureTokenProviding = AzureCLITokenProvider.shared
+    /// Injection point for tests; production reuses one cached CLI provider per login.
+    static var tokenProvider: (AzureCLILogin) -> AzureTokenProviding = AzureCLITokenProvider.shared
     static var deviceCodeProvider: (VoicePolishConfig) -> AzureTokenProviding = { EntraDeviceCodeTokenProvider.shared(config: $0) }
 
     static func required(_ config: VoicePolishConfig, _ key: String, _ label: String, env: String? = nil) throws -> String {

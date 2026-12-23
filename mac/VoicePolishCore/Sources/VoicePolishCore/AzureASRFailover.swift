@@ -78,16 +78,30 @@ final class AzureASRHealth {
 /// One instance per recording (including its concurrent chunks), or per history retry.
 /// All routing/cancellation transitions are serialized; callbacks run outside that queue.
 final class AzureASRFailoverSession: FileTranscribing {
+    /// One in-flight request. An operation has two only while the backup races a slow primary.
+    private final class Leg {
+        let kind: AzureASRKind, style: String?
+        var task: AIRequestCancelling?
+        var timer: DispatchWorkItem?
+        init(kind: AzureASRKind, style: String?) { self.kind = kind; self.style = style }
+        func stop() { timer?.cancel(); timer = nil; let task = task; self.task = nil; task?.cancel() }
+    }
     private final class Operation {
         let samples: [Float], sampleRate: Int, deadline: Date
         let completion: (Result<TranscriptionResult, Error>) -> Void
-        var task: AIRequestCancelling?
-        var timer: DispatchWorkItem?
-        var attempt = UUID()
-        var attempts = 0
+        var legs: [UUID: Leg] = [:]
+        var hedgeTimer: DispatchWorkItem?
+        var backupTried = false
+        var emptyBackup: TranscriptionResult?
         var adjustedStyle = false
         init(samples: [Float], sampleRate: Int, deadline: Date, completion: @escaping (Result<TranscriptionResult, Error>) -> Void) {
             self.samples = samples; self.sampleRate = sampleRate; self.deadline = deadline; self.completion = completion
+        }
+        func stop() {
+            hedgeTimer?.cancel(); hedgeTimer = nil
+            // Forget the legs before cancelling: a cancelled transport may call back.
+            let running = Array(legs.values); legs = [:]
+            running.forEach { $0.stop() }
         }
     }
     private final class Handle: AIRequestCancelling {
@@ -99,7 +113,7 @@ final class AzureASRFailoverSession: FileTranscribing {
     private let callbacks = DispatchQueue(label: "typcho.azure-asr-callbacks")
     private let preferred: AzureASRKind, enabled: Bool, scope: String, health: AzureASRHealth
     private let maiStyle: String
-    private let primaryTimeout: TimeInterval?, totalTimeout: TimeInterval?
+    private let primaryTimeout: TimeInterval?, totalTimeout: TimeInterval?, hedgeDelay: TimeInterval?
     private let factory: (AzureASRKind, String?) -> FileTranscribing
     private var selected: AzureASRKind
     private var forceVerbatim = false
@@ -114,9 +128,10 @@ final class AzureASRFailoverSession: FileTranscribing {
 
     init(preferred: AzureASRKind, enabled: Bool, scope: String, health: AzureASRHealth = .shared,
          maiStyle: String = "verbatim", primaryTimeout: TimeInterval? = nil, totalTimeout: TimeInterval? = nil,
-         factory: @escaping (AzureASRKind, String?) -> FileTranscribing) {
+         hedgeDelay: TimeInterval? = nil, factory: @escaping (AzureASRKind, String?) -> FileTranscribing) {
         self.preferred = preferred; selected = preferred; self.enabled = enabled; self.scope = scope
         self.health = health; self.maiStyle = maiStyle; self.primaryTimeout = primaryTimeout; self.totalTimeout = totalTimeout
+        self.hedgeDelay = hedgeDelay
         self.factory = factory; routing = ASRRoutingReport(preferredModel: preferred.rawValue)
     }
 
@@ -159,62 +174,93 @@ final class AzureASRFailoverSession: FileTranscribing {
     }
 
     private static func budget(_ seconds: Double) -> TimeInterval { min(600, max(60, 60 + seconds * 0.5)) }
+    /// Reserve time for the backup rather than spending the entire budget on the primary.
+    static func primaryTimeout(audioSeconds: Double) -> TimeInterval { min(120, max(12, 12 + audioSeconds * 0.3)) }
+    /// A healthy request returns in 1–3 s. Past this point the backup starts alongside the
+    /// primary, so one stalled connection costs a few seconds instead of the full timeout.
+    static func hedgeDelay(audioSeconds: Double) -> TimeInterval { min(30, 3.5 + audioSeconds * 0.1) }
 
     private func launch(_ id: UUID, kind: AzureASRKind) {
         guard let op = operations[id] else { return }
         let remaining = min(op.deadline, finishDeadline ?? .distantFuture).timeIntervalSinceNow
         guard remaining > 0 else { failAll(URLError(.timedOut)); return }
-        let attempt = UUID(); op.attempt = attempt; op.attempts += 1
         if !routing.attemptedModels.contains(kind.rawValue) { routing.attemptedModels.append(kind.rawValue) }
-        let style: String? = kind == .mai && (forceVerbatim || kind != preferred) ? "verbatim" : nil
+        let leg = Leg(kind: kind, style: kind == .mai && (forceVerbatim || kind != preferred) ? "verbatim" : nil)
+        let attempt = UUID()
+        op.legs[attempt] = leg
+        if kind != preferred { op.backupTried = true }
         let seconds = Double(op.samples.count) / Double(op.sampleRate)
-        // Reserve time for the backup rather than spending the entire budget on the primary.
-        let limit = enabled && kind == preferred && kind.backup != nil
-            ? min(remaining, primaryTimeout ?? min(120, max(12, 12 + seconds * 0.3))) : remaining
+        let canRecover = enabled && kind == preferred && kind.backup != nil
+        let limit = canRecover ? min(remaining, primaryTimeout ?? Self.primaryTimeout(audioSeconds: seconds)) : remaining
         let timer = DispatchWorkItem { [weak self] in
-            self?.received(id, attempt: attempt, kind: kind, style: style, result: .failure(URLError(.timedOut)))
+            self?.received(id, attempt: attempt, result: .failure(URLError(.timedOut)))
         }
-        op.timer = timer
+        leg.timer = timer
         queue.asyncAfter(deadline: .now() + limit, execute: timer)
-        op.task = factory(kind, style).transcribe(samples: op.samples, sampleRate: op.sampleRate) { result in
-            self.queue.async { self.received(id, attempt: attempt, kind: kind, style: style, result: result) }
+        if canRecover, let backup = kind.backup {
+            op.hedgeTimer?.cancel()
+            let hedge = DispatchWorkItem { [weak self] in self?.hedge(id, primary: attempt, backup: backup) }
+            op.hedgeTimer = hedge
+            queue.asyncAfter(deadline: .now() + (hedgeDelay ?? Self.hedgeDelay(audioSeconds: seconds)), execute: hedge)
+        }
+        leg.task = factory(kind, leg.style).transcribe(samples: op.samples, sampleRate: op.sampleRate) { result in
+            self.queue.async { self.received(id, attempt: attempt, result: result) }
         }
     }
 
-    private func received(_ id: UUID, attempt: UUID, kind: AzureASRKind, style: String?, result: Result<TranscriptionResult, Error>) {
-        guard let op = operations[id], op.attempt == attempt else { return }
-        op.timer?.cancel(); op.timer = nil
-        op.attempt = UUID() // Invalidate callbacks before cancelling a timed-out transport.
-        let task = op.task; op.task = nil; task?.cancel()
+    private func hedge(_ id: UUID, primary: UUID, backup: AzureASRKind) {
+        guard let op = operations[id], op.legs[primary] != nil, !op.backupTried,
+              !health.isCoolingDown(scope: scope, kind: backup) else { return }
+        launch(id, kind: backup)
+    }
+
+    private func received(_ id: UUID, attempt: UUID, result: Result<TranscriptionResult, Error>) {
+        guard let op = operations[id], let leg = op.legs.removeValue(forKey: attempt) else { return }
+        leg.stop() // Already forgotten above, so a cancelled transport cannot report twice.
         switch result {
         case .success(let value) where value.completeness == .complete:
-            health.succeeded(scope: scope, kind: kind)
-            if !value.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !routing.usedModels.contains(kind.rawValue) {
-                routing.usedModels.append(kind.rawValue)
-            }
+            health.succeeded(scope: scope, kind: leg.kind)
+            let empty = value.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let primaryPending = op.legs.values.contains { $0.kind == preferred }
+            // The backup heard nothing, but the primary may still return the speech.
+            if empty, primaryPending { op.emptyBackup = value; return }
+            if !empty, !routing.usedModels.contains(leg.kind.rawValue) { routing.usedModels.append(leg.kind.rawValue) }
+            if primaryPending { switchToBackup(leg.kind, reason: "主识别响应慢") }
             finish(id, result: .success(value))
         case .success:
-            recover(id, kind: kind, style: style, error: AzureServiceError.incomplete)
-        case .failure(let error): recover(id, kind: kind, style: style, error: error)
+            recover(id, leg: leg, error: AzureServiceError.incomplete)
+        case .failure(let error): recover(id, leg: leg, error: error)
         }
     }
 
-    private func recover(_ id: UUID, kind: AzureASRKind, style: String?, error: Error) {
+    private func switchToBackup(_ backup: AzureASRKind, reason: String) {
+        health.failed(scope: scope, kind: preferred)
+        guard selected == preferred else { return }
+        selected = backup
+        emit(model: backup, reason: reason)
+    }
+
+    private func recover(_ id: UUID, leg: Leg, error: Error) {
         guard let op = operations[id] else { return }
-        if enabled, kind == .mai, (style ?? maiStyle) == "clean", !op.adjustedStyle,
+        if enabled, leg.kind == .mai, (leg.style ?? maiStyle) == "clean", !op.adjustedStyle,
            case .http(400, "unsupported_transcript_mode", _, _)? = error as? AzureServiceError {
             op.adjustedStyle = true; forceVerbatim = true
             if selected == .mai { emit(model: .mai, reason: "unsupported_transcript_mode") }
             launch(id, kind: selected); return
         }
+        // A racing backup that fails must not end an operation the primary may still complete.
+        if leg.kind != preferred, op.legs.values.contains(where: { $0.kind == preferred }) {
+            if Self.failoverReason(error) != nil { health.failed(scope: scope, kind: leg.kind) }
+            return
+        }
         if enabled, let reason = Self.failoverReason(error), let backup = preferred.backup {
-            health.failed(scope: scope, kind: kind)
-            if kind == preferred {
-                if selected == preferred {
-                    selected = backup
-                    emit(model: backup, reason: reason)
-                }
-                launch(id, kind: backup); return
+            if leg.kind == preferred {
+                switchToBackup(backup, reason: reason)
+                if !op.legs.isEmpty { return } // The backup is already running for this segment.
+                if let value = op.emptyBackup { finish(id, result: .success(value)); return }
+                if !op.backupTried { launch(id, kind: backup); return }
+            } else {
+                health.failed(scope: scope, kind: leg.kind)
             }
         }
         // A final failure ends this recording's route; streaming merge-forward must
@@ -242,7 +288,7 @@ final class AzureASRFailoverSession: FileTranscribing {
     }
     private func finish(_ id: UUID, result: Result<TranscriptionResult, Error>) {
         guard let op = operations.removeValue(forKey: id) else { return }
-        op.timer?.cancel(); op.task?.cancel()
+        op.stop()
         callbacks.async { op.completion(result) }
     }
     private func failAll(_ error: Error) {

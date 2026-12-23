@@ -30,6 +30,12 @@ final class RecentTranscriptionResultsTests: XCTestCase {
         XCTAssertEqual(result.text, body)
     }
 
+    func testOriginalTranscriptIsAvailableOnlyWhenItDiffers() {
+        let results = RecentTranscriptionResults.select(
+            from: [entry("one", output: "整理后", asr: "嗯，整理前"), entry("two", output: "一样", asr: " 一样\n")], retention: .forever)
+        XCTAssertEqual(results.map(\.original), ["嗯，整理前", nil])
+    }
+
     func testNoHistorySettingAndExpiredHistoryProduceNoResults() {
         let logs = [entry("one")]
         XCTAssertTrue(RecentTranscriptionResults.select(from: logs, retention: .off).isEmpty)

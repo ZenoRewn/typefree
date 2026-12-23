@@ -877,6 +877,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
     var audioRecorder: AudioRecorder!
     var cloudTranscriber: CloudASRTranscriber!
     var aiPolisher: AIPolisher!
+    private var sessionPolisher: AIPolisher?   // 当前这次录音用的整理器
     var hotkeyManager: HotkeyManager!
     /// 鼠标长按说话（实验功能，默认关闭）；和 hotkeyManager 同生命周期，同样需要辅助功能权限
     var mouseHoldToTalkManager: MouseHoldToTalkManager?
@@ -943,7 +944,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
     }
 
     private var isRecording = false
-    private var isProcessing = false
+    private var isProcessing = false {
+        didSet { if !isProcessing { processingSamples = nil; finishingSession = nil } }
+    }
+    /// 听写处理中可放弃的录音：nil = 当前没有（含问 AI），空数组 = 还在收尾音。
+    private var processingSamples: [Float]?
+    private var finishingSession: StreamingTranscriptionSession?
     private var outputSession = OutputSessionState()
     private var recordingTarget: TextDelivery.Target?
     private var cancelledTarget: TextDelivery.Target?
@@ -1226,6 +1232,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         pendingOutputLanguageHint = nil
         pendingASRRecoveryHint = nil
         let sessionPolisher = AIPolisher()
+        self.sessionPolisher = sessionPolisher
         sessionPolisher.debugLog = { [weak self] in self?.debugLog($0) }
         let appName = target?.appName ?? "未知"
         sessionPolisher.polishLogAppNameProvider = { appName }
@@ -1306,6 +1313,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         if !voiceQuestionFollowUp, !askAwaitingSpeech { overlayWindow.show(state: .recording) }
         if askAwaitingSpeech { askRecordingStartedAt = Date() }
 
+        let microphoneStartedAt = ProcessInfo.processInfo.systemUptime
         let errorMsg = audioRecorder.startRecording { [weak self] level in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -1333,7 +1341,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
                 self.stopRecordingAndProcess()
             }
         }
+        debugLog("Microphone ready in \(Int((ProcessInfo.processInfo.systemUptime - microphoneStartedAt) * 1000))ms")
         setupStreamingIfEligible()
+        // 趁用户说话先把到识别、整理服务的连接建好，松手后不再等握手；不带凭据和内容
+        cloudTranscriber.prewarmConnection()
+        if !voiceQuestionMode { sessionPolisher?.prewarmConnection() }
         return true
     }
 
@@ -1394,16 +1406,32 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         let session = streamingSession
         streamingSession = nil
 
-        guard let sessionID = outputSession.id, let currentPipeline = pipeline else { return }
-        debugLog("Calling audioRecorder.stopRecording...")
-        audioRecorder.stopRecording { [weak self] samples in
+        guard let sessionID = outputSession.id, let currentPipeline = pipeline else {
+            // 没有可归属的会话：必须复位，否则「处理中」会一直挡住后面的录音
+            debugLog("STOP without an output session → reset")
+            session?.cancel()
+            abandonRecording()
+            audioRecorder.cancelRecording()
+            return
+        }
+        processingSamples = []
+        finishingSession = session
+        overlayWindow.show(state: .processing(message: mode.transcriptionOverlayMessage))
+        audioRecorder.stopRecording(tail: AudioRecorder.releaseTail) { [weak self] samples in
             DispatchQueue.main.async {
                 guard let self, self.outputSession.acceptsUpdates(for: sessionID) else { return }
-                guard let samples, !samples.isEmpty else {
+                let samples = samples ?? []
+                let gate = RecordingGate.evaluate(samples)
+                guard gate == .usable else {
+                    self.debugLog("Recording not sent: \(gate), samples=\(samples.count)")
                     session?.cancel()
-                    self.handlePipelineState(.empty, sessionID: sessionID)
+                    self.cloudTranscriber.cancelPendingRequests()
+                    guard self.outputSession.claimFinalization(for: sessionID) else { return }
+                    self.recordEmptyResult()
+                    if gate == .silent { self.overlayWindow.showHint("没有收到声音，请检查麦克风") }
                     return
                 }
+                self.processingSamples = samples
                 self.cloudTranscriber.finishRecording(audioSeconds: Double(samples.count) / 16000)
                 guard let session else {
                     currentPipeline.process(samples: samples, mode: mode, processingStartedAt: stoppedAt, languageOverride: languageOverride)
@@ -1468,7 +1496,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
             if speechUnconfirmed { return }
             if followUp { self.answerPanel.setListening(.noSpeech) } else { self.overlayWindow.showHint("没听到问题", accent: .neutral) }
         }
-        audioRecorder.stopRecording { [weak self] samples in
+        audioRecorder.stopRecording(tail: AudioRecorder.releaseTail) { [weak self] samples in
             guard let self else { return }
             guard let samples, samples.count > 16000 / 2 else {
                 DispatchQueue.main.async { noSpeech() }
@@ -1545,43 +1573,25 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
     /// 收起胶囊、丢掉录音，不提示「没听到问题」、不给撤销、不调识别
     private func discardAskRecording() {
         guard isRecording, voiceQuestionMode else { return }
-        outputSession.invalidate()
         debugLog("ASK discarded before speech (\(askSpeechDetector.summary))")
         askRecordingStartedAt = nil
         askAwaitingSpeech = false
         voiceQuestionMode = false
         voiceQuestionFollowUp = false
-        trialMaxRecordingTimer?.invalidate()
-        trialMaxRecordingTimer = nil
-        streamingTimer?.invalidate()
-        streamingTimer = nil
-        streamingSession?.cancel()
-        cloudTranscriber.cancelPendingRequests()
-        streamingSession = nil
-        pendingOverlayHide?.cancel()
-        pendingOverlayHide = nil
-        isRecording = false
-        hotkeyManager?.recordingDidLeaveActiveState()
-        mouseHoldToTalkManager?.recordingDidLeaveActiveState()
-        statusBar.setTitle("VP")
-        overlayWindow.hide()
-        audioRecorder.stopRecording { _ in }
+        abandonRecording()
+        audioRecorder.cancelRecording()
     }
 
-    private func cancelRecording() {
-        debugLog("CANCEL recording called, isRecording=\(isRecording), isProcessing=\(isProcessing)")
-        askAwaitingSpeech = false
-        voiceQuestionMode = false
-        let wasFollowUp = voiceQuestionFollowUp
-        voiceQuestionFollowUp = false
-        answerPanel.setRecording(false)
-        guard isRecording else {
-            debugLog("CANCEL ignored: not recording")
-            return
-        }
+    /// 快捷键其实是别的组合键的一部分（如 Shift+Option+← 选词）：当作没发生过，不上传、不提示、不给撤销
+    private func discardChordRecording() {
+        guard isRecording, !voiceQuestionMode else { return }
+        debugLog("Hotkey was part of another shortcut → discard")
+        abandonRecording()
+        audioRecorder.cancelRecording()
+    }
 
-        cancelledTarget = recordingTarget
-        cancelledTranslationLanguage = recordingTranslationLanguage
+    /// 这次录音不要结果了：作废会话、停定时器和在途请求、收起浮窗。麦克风怎么停由调用方决定。
+    private func abandonRecording() {
         outputSession.invalidate()
         trialMaxRecordingTimer?.invalidate()
         trialMaxRecordingTimer = nil
@@ -1598,22 +1608,61 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         isProcessing = false
         statusBar.setTitle("VP")
         overlayWindow.hide()
+    }
+
+    private func cancelRecording() {
+        debugLog("CANCEL recording called, isRecording=\(isRecording), isProcessing=\(isProcessing)")
+        askAwaitingSpeech = false
+        voiceQuestionMode = false
+        let wasFollowUp = voiceQuestionFollowUp
+        voiceQuestionFollowUp = false
+        answerPanel.setRecording(false)
+        guard isRecording else {
+            debugLog("CANCEL ignored: not recording")
+            return
+        }
+
+        cancelledTarget = recordingTarget
+        cancelledTranslationLanguage = recordingTranslationLanguage
+        abandonRecording()
         // 误点保护：不直接丢录音，暂存并给一个「撤销」窗口；窗口过后自动清掉。
         audioRecorder.stopRecording { [weak self] samples in
-            guard let self = self else { return }
             DispatchQueue.main.async {
-                guard self.outputSession.id == nil, !self.isRecording, !self.isProcessing else { return }
-                guard let samples = samples, !samples.isEmpty else { return }   // 太短没采到内容：静默作罢
                 // 面板续聊取消：不给「撤销」（撤销走的是润色粘贴，不是提问），面板底栏轻提示一下
-                if wasFollowUp { self.answerPanel.setListening(.cancelled); return }
-                self.cancelledSamples = samples
-                self.cancelledSamplesTimer?.invalidate()
-                self.cancelledSamplesTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: false) { [weak self] _ in
-                    self?.cancelledSamples = nil
-                }
-                self.overlayWindow.showCancelledCapsule()
+                self?.offerUndo(samples, followUp: wasFollowUp)
             }
         }
+    }
+
+    /// 松手后还在识别/整理时按 Esc：放弃这一次，录音同样保留 5 秒可撤销。
+    /// 文字已经开始投递、或正在问 AI 时返回 false，不拦截。
+    private func cancelProcessing() -> Bool {
+        guard isProcessing, let samples = processingSamples,
+              let sessionID = outputSession.id, outputSession.acceptsUpdates(for: sessionID) else { return false }
+        debugLog("CANCEL while processing, samples=\(samples.count)")
+        cancelledTarget = recordingTarget
+        cancelledTranslationLanguage = recordingTranslationLanguage
+        pipeline?.cancel()
+        finishingSession?.cancel()
+        abandonRecording()
+        guard samples.isEmpty else { offerUndo(samples); return true }
+        // 还在收尾音：立即停麦，已录到的内容照样可撤销
+        audioRecorder.stopRecording { [weak self] samples in
+            DispatchQueue.main.async { self?.offerUndo(samples) }
+        }
+        return true
+    }
+
+    private func offerUndo(_ samples: [Float]?, followUp: Bool = false) {
+        guard outputSession.id == nil, !isRecording, !isProcessing else { return }
+        guard let samples, !samples.isEmpty else { return }   // 太短没采到内容：静默作罢
+        if followUp { answerPanel.setListening(.cancelled); return }
+        cancelledSamples = samples
+        cancelledSamplesTimer?.invalidate()
+        cancelledSamplesTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: false) { [weak self] _ in
+            self?.cancelledSamples = nil
+        }
+        overlayWindow.showCancelledCapsule()
     }
 
     /// 误点了叉号 → 点「撤销」：用刚才暂存的录音重新识别，照常润色输出。
@@ -1628,6 +1677,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         cancelledTranslationLanguage = nil
         cancelledTarget = nil
         isProcessing = true
+        processingSamples = samples
         statusBar.setTitle("VP⏳")
         pipeline.process(samples: samples, mode: processingMode, languageOverride: recordingTranslationLanguage)
     }
@@ -1922,6 +1972,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         // 键盘触发的胶囊不再按单击/长按切换大小，这里不用改按钮
         hotkeyManager.onGestureClassified = { _ in }
         hotkeyManager.onCancel = { [weak self] in self?.cancelRecording() }
+        hotkeyManager.onChord = { [weak self] in self?.discardChordRecording() }
+        hotkeyManager.onCancelProcessing = { [weak self] in self?.cancelProcessing() ?? false }
         ensureMouseHoldToTalkManager()
     }
 
@@ -2311,7 +2363,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
                             learner.debugLog = { [weak self] in self?.debugLog($0) }
                             learner.onLearned = { [weak self] descriptions in self?.showLearningFeedback(descriptions) }
                             learner.onLearningCandidate = { [weak self] descriptions in self?.showLearningSuggestion(descriptions) }
-                            learner.startMonitoring(deliveredText: deliveredText)
+                            learner.startMonitoring(deliveredText: deliveredText, appName: target?.appName)
                         }
                     }
                 }

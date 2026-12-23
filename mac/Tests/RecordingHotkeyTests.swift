@@ -32,6 +32,7 @@ struct RecordingHotkeyTests {
         var recording = false
         var starts = 0
         var stops = 0
+        var chords = 0
 
         init(preset: RecordingHotkeyModifier, tapToggle: Bool = true) {
             config = VoicePolishConfig(configDir: directory, secrets: InMemorySecretStore())
@@ -55,6 +56,13 @@ struct RecordingHotkeyTests {
                     return self?.held.contains(modifier.eventFlag) ?? false
                 }
             )
+            manager.onChord = { [weak self] in self?.chords += 1; self?.recording = false }
+        }
+
+        func press(_ keyCode: UInt16) {
+            manager.handleKeyEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: held,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, characters: "a",
+                charactersIgnoringModifiers: "a", isARepeat: false, keyCode: keyCode)!)
         }
 
         func send(_ modifiers: NSEvent.ModifierFlags, keyCode: UInt16 = 58) {
@@ -187,6 +195,43 @@ struct RecordingHotkeyTests {
         boundary.send([], keyCode: 55)
         wait()
         expect(boundary.recording && boundary.stops == 0, "First release determines tap duration across the hold threshold")
+
+        // Shift+Option+← selects a word: the shortcut's modifiers are only passing through.
+        for tapToggle in [true, false] {
+            let chord = Session(preset: .shiftOption, tapToggle: tapToggle)
+            chord.send([.shift, .option])
+            wait(0.1)
+            chord.press(123)
+            expect(chord.chords == 1 && !chord.recording, "A key pressed right after the modifiers discards the recording at once")
+            chord.press(123)
+            chord.send([])
+            wait()
+            expect(chord.stops == 0 && chord.chords == 1, "A discarded chord is never submitted for recognition")
+            chord.send([.shift, .option])
+            expect(chord.starts == 2 && chord.recording, "The shortcut works again after a chord")
+            wait(0.55)
+            chord.press(0)
+            expect(chord.chords == 1 && chord.recording, "Typing during an established hold keeps the recording")
+            chord.send([])
+            wait()
+            expect(chord.stops == 1, "An established hold still ends normally")
+        }
+
+        // Esc abandons an utterance that is still being recognized, and nothing else.
+        let processing = Session(preset: .shiftOption)
+        var busy = true, cancels = 0
+        processing.manager.onCancelProcessing = { if busy { cancels += 1 }; return busy }
+        processing.press(0)
+        expect(cancels == 0, "Ordinary typing never cancels processing")
+        processing.press(53)
+        expect(cancels == 1, "Esc cancels while processing")
+        busy = false
+        processing.press(53)
+        expect(cancels == 1, "Esc is ignored when nothing is being processed")
+        busy = true
+        processing.send([.shift, .option])
+        processing.press(53)
+        expect(cancels == 1, "Esc during a new recording belongs to that recording")
         print("PASS: \(checks) recording hotkey checks")
     }
 }

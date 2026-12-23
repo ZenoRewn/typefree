@@ -307,14 +307,14 @@ enum RecordingHotkeyShortcut {
 class HotkeyManager {
     private enum RecordingGestureState {
         case idle
-        case pressing(startedAt: TimeInterval, sawChord: Bool)
+        case pressing(startedAt: TimeInterval)
         case holdRecording(startedAt: TimeInterval, sawChord: Bool)
         case latchedRecording
 
         var debugName: String {
             switch self {
             case .idle: return "idle"
-            case .pressing(_, let sawChord): return "pressing(chord=\(sawChord))"
+            case .pressing: return "pressing"
             case .holdRecording(_, let sawChord): return "holdRecording(chord=\(sawChord))"
             case .latchedRecording: return "latchedRecording"
             }
@@ -352,6 +352,10 @@ class HotkeyManager {
     var onGestureClassified: ((Bool) -> Void)?
     /// 键盘长按期间按 Esc：丢弃本次录音（对应鼠标长按的「拖开取消」）
     var onCancel: (() -> Void)?
+    /// 刚按下修饰键就又按了别的键（如 ⇧⌥← 选词）：用户在用普通快捷键，静默丢弃刚开始的录音
+    var onChord: (() -> Void)?
+    /// 松手后正在识别/整理时按 Esc：放弃这一次。返回 true 表示当时确实有可放弃的内容。
+    var onCancelProcessing: (() -> Bool)?
 
     init(
         onStart: @escaping () -> Bool,
@@ -434,8 +438,9 @@ class HotkeyManager {
         lastEventTime = now
         lastProcessedModifierDown = modifierDown
 
+        // 与本快捷键无关的修饰键变化（打字时按 Shift 等）不进日志：既是噪声，也会记下用户的按键习惯。
+        guard modifierDown != wasModifierDown else { return }
         let rawFlags = event.modifierFlags.rawValue
-
         debugLog?("flagsChanged: modifier=\(configuredModifier.rawValue) down=\(modifierDown) wasDown=\(wasModifierDown) state=\(gestureState.debugName) tapToggle=\(tapToggleEnabled) rawFlags=\(String(rawFlags, radix: 16)) keyCode=\(event.keyCode)")
 
         if modifierDown && !wasModifierDown {
@@ -445,7 +450,7 @@ class HotkeyManager {
         }
     }
 
-    private func handleKeyEvent(_ event: NSEvent) {
+    func handleKeyEvent(_ event: NSEvent) {
         switch event.type {
         case .keyDown: handleKeyDown(event)
         case .keyUp: handleKeyUp(event)
@@ -455,6 +460,13 @@ class HotkeyManager {
 
     private func handleKeyDown(_ event: NSEvent) {
         guard !event.isARepeat else { return }
+
+        if event.keyCode == 53, !isRecording(),
+           event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+           onCancelProcessing?() == true {
+            debugLog?("Esc while processing → cancelled")
+            return
+        }
 
         // 长按录音期间按 Esc → 取消（只在按住着的时候；单击锁定模式有叉号按钮）
         if event.keyCode == 53, isRecording() {
@@ -486,9 +498,14 @@ class HotkeyManager {
               event.modifierFlags.contains(configuredModifier.eventFlag) else { return }
 
         switch gestureState {
-        case .pressing(let startedAt, _):
-            gestureState = .pressing(startedAt: startedAt, sawChord: true)
-            debugLog?("keyDown while pressing: treating gesture as hold/chord keyCode=\(event.keyCode)")
+        case .pressing:
+            // 还没到长按门槛就按了别的键：这是组合键，不是说话。wasModifierDown 保持 true，
+            // 随后的松手会落在 idle，不会触发 onStop。
+            holdPromotionWorkItem?.cancel()
+            holdPromotionWorkItem = nil
+            gestureState = .idle
+            debugLog?("chord before hold threshold → onChord")
+            onChord?()
         case .holdRecording(let startedAt, _):
             gestureState = .holdRecording(startedAt: startedAt, sawChord: true)
             debugLog?("keyDown while holding: chord keyCode=\(event.keyCode)")
@@ -540,7 +557,7 @@ class HotkeyManager {
             return
         }
 
-        gestureState = .pressing(startedAt: now, sawChord: false)
+        gestureState = .pressing(startedAt: now)
         scheduleHoldPromotion(startedAt: now)
     }
 
@@ -552,10 +569,10 @@ class HotkeyManager {
             // 否则临界单击（按住接近阈值）会被这里升级为 holdRecording，随后确认流程立刻 onStop，
             // 表现为「单击进入识别后立刻退出 / 胶囊一闪而过」。
             guard self.releaseObservedAt == nil else { return }
-            guard case .pressing(let currentStart, let sawChord) = self.gestureState,
+            guard case .pressing(let currentStart) = self.gestureState,
                   currentStart == startedAt else { return }
 
-            self.gestureState = .holdRecording(startedAt: startedAt, sawChord: sawChord)
+            self.gestureState = .holdRecording(startedAt: startedAt, sawChord: false)
             self.debugLog?("promoted to holdRecording")
             self.onGestureClassified?(true)
         }
@@ -604,15 +621,15 @@ class HotkeyManager {
         holdPromotionWorkItem = nil
 
         switch gestureState {
-        case .pressing(let startedAt, let sawChord):
+        case .pressing(let startedAt):
             let duration = now - startedAt
-            if tapToggleEnabled && !sawChord && duration < RecordingHotkeyBehavior.holdThreshold {
+            if tapToggleEnabled && duration < RecordingHotkeyBehavior.holdThreshold {
                 gestureState = .latchedRecording
                 debugLog?("tap latched recording duration=\(String(format: "%.3f", duration))")
                 onGestureClassified?(false)
             } else {
                 gestureState = .idle
-                debugLog?("→ onStop duration=\(String(format: "%.3f", duration)) chord=\(sawChord)")
+                debugLog?("→ onStop duration=\(String(format: "%.3f", duration))")
                 onStop()
             }
         case .holdRecording(let startedAt, let sawChord):

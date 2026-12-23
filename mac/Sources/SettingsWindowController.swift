@@ -1123,6 +1123,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var azureFields: [String: NSTextField] = [:]
     private var azureAskTestResult: NSTextField?
     private weak var azureEntraStatus: NSTextField?
+    /// 部署列表要读十来秒，按“资源 + 登录”缓存；list 为 nil 表示没读到。
+    private var azureDeployments: (key: String, list: [AzureTextDeployment]?)?
+    private var azureDeploymentsLoading: String?
+    private weak var azureDeploymentControl: NSPopUpButton?
+    private var azureCLIAccounts: [AzureCLIAccount]?   // nil = 还没读取过本机 az 登录
     private var bigASRAPIKeyField: NSSecureTextField?
     private var bailianKeyField: NSSecureTextField?
     private var asrVersionControl: VPSegmentedControl?
@@ -1131,6 +1136,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var asrGetKeyButton: NSButton?
     private var dashscopeAPIKeyField: NSSecureTextField?
     private var arkAPIKeyField: NSSecureTextField?
+    private var geminiAPIKeyField: NSSecureTextField?
     private var polishProviderControl: VPSegmentedControl?
     private var polishKeyContainer: NSStackView?
     private var polishGetKeyButton: NSButton?
@@ -3340,12 +3346,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let data = (try? Data(contentsOf: config.configFileURL)) ?? Data()
         let metadata = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         let prefixes = scope.hasPrefix("asr") ? ["azure_", "bigasr_", "bailian_"]
-            : ["azure_openai_", "azure_auth_", "azure_tenant_", "azure_client_", "polish_", "qwen_", "doubao_"]
-        var values = metadata.filter { key, _ in prefixes.contains(where: key.hasPrefix) }
+            : ["azure_openai_", "azure_auth_", "azure_tenant_", "azure_client_", "polish_", "qwen_", "doubao_", "gemini_"]
+        // The remembered login is written by a successful probe; it must not void that probe's result.
+        // The rewriting style changes the prompt, not the connection.
+        var values = metadata.filter { key, _ in !["azure_cli_subscription", PolishStyle.configKey].contains(key) && prefixes.contains(where: key.hasPrefix) }
             .mapValues { String(describing: $0) }
         let secrets = scope.hasPrefix("asr")
             ? ["azure_openai_api_key", "azure_speech_api_key", "bigasr_api_key", "bigasr_access_token", "dashscope_api_key"]
-            : ["azure_openai_api_key", "ark_api_key", "dashscope_api_key"]
+            : ["azure_openai_api_key", "ark_api_key", "dashscope_api_key", "gemini_api_key"]
         for key in secrets { values[key] = config.string(forKey: key, envKey: key.uppercased()) ?? "" }
         values["scope"] = scope
         if scope.hasPrefix("asr") { values["effective_asr"] = CloudASRTranscriber().currentVersion().rawValue }
@@ -3390,7 +3398,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             }
         }
         let asrHosted = CloudASRTranscriber().currentVersion().provider == .azure ? nil : hostedRow(ownKey: asrOK)
-        let polishHosted = AIPolisher(config: config).usesAzure ? nil : hostedRow(ownKey: polishOK)
+        let polishHosted = AIPolisher(config: config).usesDirectService ? nil : hostedRow(ownKey: polishOK)
 
         var rows: [(String, String, Bool, String, Selector?)] = [
             ("麦克风", micStatus.sub, micStatus.ok, micStatus.tail,
@@ -4036,9 +4044,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         // Prepare field instances fresh from config（secret 经 string 路由钥匙串）
         dashscopeAPIKeyField = makeSecureField(config.string(forKey: "dashscope_api_key"))
         arkAPIKeyField = makeSecureField(config.string(forKey: "ark_api_key"))
+        geminiAPIKeyField = makeSecureField(config.string(forKey: "gemini_api_key"))
         // bigASRAPIKeyField / bailianKeyField 由识别卡片按服务商动态创建（refreshASRFields）
         // Persist edits as soon as a field loses focus ("改动即时保存")
-        for field in [dashscopeAPIKeyField, arkAPIKeyField] {
+        for field in [dashscopeAPIKeyField, arkAPIKeyField, geminiAPIKeyField] {
             field?.delegate = self
         }
 
@@ -4120,8 +4129,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             entraNote.maximumNumberOfLines = 0
             add(entraNote)
         } else if usesEntra {
-            add(makeAzureField("租户 ID（可选）", key: "azure_tenant_id", placeholder: "留空使用 az 当前默认租户"))
-            let entraNote = label("需先在终端执行 az login。资源须使用自定义子域名地址，且登录账号需有 Cognitive Services OpenAI User / Speech User 角色。令牌仅缓存在内存中。", size: 11.5, weight: .regular, color: theme.text3)
+            add(makeAzureLoginRow())
+            // A typed tenant still wins over the login above, so keep it visible while it is set.
+            if config.string(forKey: "azure_tenant_id") != nil {
+                add(makeAzureField("租户 ID（手动指定，优先于上面的登录）", key: "azure_tenant_id", placeholder: "清空后使用上面选择的登录"))
+            }
+            let entraNote = label("需先在终端执行 az login。首次成功后会记住资源所在的登录，之后在终端切换租户或订阅不影响听写。资源须使用自定义子域名地址，且登录账号需有 Cognitive Services OpenAI User / Speech User 角色。令牌仅缓存在内存中。", size: 11.5, weight: .regular, color: theme.text3)
             entraNote.maximumNumberOfLines = 0
             add(entraNote)
         }
@@ -4177,6 +4190,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let current = config.string(forKey: key) ?? defaultValue
         control.selectItem(at: choices.firstIndex { $0.1 == current } ?? 0)
         control.target = self; control.action = #selector(azureChoiceChanged(_:))
+        control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)   // 长标题截断，不撑宽卡片
         return control
     }
 
@@ -4191,9 +4205,104 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return row
     }
 
+    /// The accounts and tenants already signed in to `az`; nothing is requested from Azure to list them.
+    private func makeAzureLoginRow() -> NSView {
+        let key = "azure_cli_subscription"
+        func choices(_ accounts: [AzureCLIAccount]?) -> [(String, String)] {
+            var items = [("自动 · 用 az 当前登录，成功后记住", "")]
+            items += (accounts ?? []).map { ($0.title + ($0.isCurrent ? "（az 当前登录）" : ""), $0.subscription) }
+            if let saved = config.string(forKey: key), !items.contains(where: { $0.1 == saved }) {
+                items.append((accounts == nil ? "已记住的登录（正在读取名称…）" : "已记住的登录（本机 az 中未找到）", saved))
+            }
+            return items
+        }
+        let row = makeAzureChoiceRow("使用的登录", key: key, choices: choices(azureCLIAccounts), defaultValue: "")
+        let control = (row as? NSStackView)?.arrangedSubviews.compactMap { $0 as? NSPopUpButton }.first
+        let selected = config.string(forKey: key)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, weak control] in
+            let accounts = AzureCLIAccount.list(selected: selected)
+            DispatchQueue.main.async {
+                guard let self, let control else { return }
+                self.azureCLIAccounts = accounts
+                control.removeAllItems()
+                for (title, value) in choices(accounts) {
+                    // addItem(withTitle:) would drop an earlier entry that has the same title.
+                    let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                    item.representedObject = value
+                    control.menu?.addItem(item)
+                }
+                let current = self.config.string(forKey: key) ?? ""
+                control.selectItem(at: max(0, control.itemArray.firstIndex { $0.representedObject as? String == current } ?? 0))
+            }
+        }
+        return row
+    }
+
+    /// 直接从当前 Azure 资源里选部署。只读列表，不发送文字，也不产生用量。
+    private func makeAzureDeploymentRow() -> NSView {
+        let row = makeAzureChoiceRow("整理模型（你的 Azure 部署）", key: "azure_openai_deployment", choices: azureDeploymentChoices(), defaultValue: "")
+        azureDeploymentControl = (row as? NSStackView)?.arrangedSubviews.compactMap { $0 as? NSPopUpButton }.first
+        loadAzureDeployments()
+        return row
+    }
+
+    private var azureDeploymentsKey: String {
+        [config.string(forKey: "azure_openai_endpoint") ?? "", config.string(forKey: "azure_cli_subscription") ?? ""].joined(separator: "|")
+    }
+
+    private func azureDeploymentChoices() -> [(String, String)] {
+        let current = config.string(forKey: "azure_openai_deployment") ?? ""
+        let shown = current.isEmpty ? "尚未选择" : current
+        guard let loaded = azureDeployments, loaded.key == azureDeploymentsKey else { return [(shown + "（正在读取其他部署…）", current)] }
+        guard let list = loaded.list else { return [(shown + "（没读到部署列表，可在下方手动填写）", current)] }
+        let choices = list.map { ($0.title, $0.name) }
+        return choices.contains { $0.1 == current } ? choices : [(shown + (current.isEmpty ? "" : "（不在列表中）"), current)] + choices
+    }
+
+    private func loadAzureDeployments() {
+        let key = azureDeploymentsKey
+        guard azureDeployments?.key != key || azureDeployments?.list == nil, azureDeploymentsLoading != key else { return }
+        azureDeploymentsLoading = key
+        let config = self.config
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let list = AzureTextDeployment.list(config: config)
+            DispatchQueue.main.async {
+                guard let self, self.azureDeploymentsLoading == key else { return }
+                self.azureDeploymentsLoading = nil
+                self.azureDeployments = (key, list)
+                guard let control = self.azureDeploymentControl, self.azureDeploymentsKey == key else { return }
+                control.removeAllItems()
+                for (title, value) in self.azureDeploymentChoices() {
+                    let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                    item.representedObject = value
+                    control.menu?.addItem(item)
+                }
+                let current = self.config.string(forKey: "azure_openai_deployment") ?? ""
+                control.selectItem(at: max(0, control.itemArray.firstIndex { $0.representedObject as? String == current } ?? 0))
+            }
+        }
+    }
+
     @objc private func azureChoiceChanged(_ sender: NSPopUpButton) {
         guard let key = sender.identifier?.rawValue, let value = sender.selectedItem?.representedObject as? String else { return }
         config.save(value: value, forKey: key)
+        if key == "azure_cli_subscription" {
+            // Choosing a login replaces a typed tenant, and earlier probes used another identity.
+            if config.string(forKey: "azure_tenant_id") != nil {
+                azureFields["azure_tenant_id"]?.stringValue = ""
+                config.save(value: "", forKey: "azure_tenant_id")
+            }
+            connectionChecks.reset()
+            invalidate(.model)
+        }
+        if key == "azure_openai_deployment" {
+            // 下方的文本框会在失焦时写回配置，先同步；模型类型决定请求参数，跟着部署走。
+            azureFields[key]?.stringValue = value
+            if let picked = azureDeployments?.list?.first(where: { $0.name == value }) {
+                config.save(value: picked.family, forKey: "azure_openai_model_family")
+            }
+            DispatchQueue.main.async { [weak self] in self?.invalidate(.model) }
+        }
         asrTestResultLabel?.stringValue = ""
         polishTestResultLabel?.stringValue = ""
         invalidate(.home)
@@ -4559,7 +4668,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         // 自绘分段控件，软填充观感（详见 VPSegmentedControl）
         let current = config.string(forKey: "polish_provider") ?? "qwen"
         // Keep existing Doubao selections visible alongside Azure.
-        polishSegProviders = current == "doubao" ? ["qwen", "doubao", "azure_openai", "none"] : ["qwen", "azure_openai", "none"]
+        polishSegProviders = ["qwen"] + (current == "doubao" ? ["doubao"] : []) + ["azure_openai", GeminiModel.provider, "none"]
         let seg = VPSegmentedControl(
             labels: polishSegProviders.map { Self.polishProviderLabel($0) },
             trackBg: theme.cardAlt,
@@ -4719,12 +4828,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     /// 润色分段当前显示的服务商顺序（豆包默认隐藏，见 buildPolishCard）
-    private var polishSegProviders: [String] = ["qwen", "azure_openai", "none"]
+    private var polishSegProviders: [String] = ["qwen", "azure_openai", GeminiModel.provider, "none"]
 
     private static func polishProviderLabel(_ provider: String) -> String {
         switch provider {
         case "doubao": return "豆包"
         case "azure_openai": return "Azure GPT"
+        case GeminiModel.provider: return "Gemini"
         case "none": return "不优化"
         default: return "百炼"
         }
@@ -4757,8 +4867,29 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             hint.maximumNumberOfLines = 0
             container.addArrangedSubview(hint)
             hint.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
+            // 列出部署要用 az 登录；其他认证方式仍在下方手动填写部署名。
+            if config.string(forKey: "azure_auth_mode") == "azure_cli", config.string(forKey: "azure_openai_endpoint") != nil {
+                addPolishRow(makeAzureDeploymentRow(), to: container)
+            }
+            if config.string(forKey: "azure_openai_model_family") == "reasoning" {
+                addPolishRow(makeAzureChoiceRow("思考强度", key: "azure_openai_polish_reasoning_effort",
+                    choices: [("快速 · 不额外思考（推荐）", ""), ("低 · 稍慢", "low"), ("中 · 更慢", "medium")], defaultValue: ""), to: container)
+            }
             polishGetKeyButton?.isHidden = false
             polishGetKeyButton?.identifier = NSUserInterfaceItemIdentifier("https://ai.azure.com/")
+            polishTestButton?.isEnabled = true
+            polishTestButton?.title = "▷ 测试连接"
+        case GeminiModel.provider:
+            addPolishRow(makeFieldRow(label: "Gemini API Key", control: geminiAPIKeyField!, placeholder: "请输入 Google AI Studio 的 API Key"), to: container)
+            let current = GeminiModel.current(config)
+            let models = GeminiModel.presets + (GeminiModel.presets.contains(current) ? [] : [current])
+            addPolishRow(makeAzureChoiceRow("整理模型", key: GeminiModel.configKey,
+                choices: models.map { ($0.title, $0.id) }, defaultValue: current.id), to: container)
+            let note = label("识别出的文字会直接发给 Google 整理，翻译和问答也用它（不联网搜索）。按 Google 的说明，免费额度内的内容可能用于改进其产品，付费额度不会。", size: 11.5, weight: .regular, color: theme.text3)
+            note.maximumNumberOfLines = 0
+            addPolishRow(note, to: container)
+            polishGetKeyButton?.isHidden = false
+            polishGetKeyButton?.identifier = NSUserInterfaceItemIdentifier("https://aistudio.google.com/apikey")
             polishTestButton?.isEnabled = true
             polishTestButton?.title = "▷ 测试连接"
         case "none":
@@ -4815,6 +4946,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             polishTestButton?.isEnabled = true
             polishTestButton?.title = "▷ 测试连接"
         }
+        guard provider != "none" else { return }
+        addPolishRow(makeAzureChoiceRow("整理力度", key: PolishStyle.configKey,
+            choices: [("标准（推荐）", PolishStyle.standard.rawValue), ("精简 · 更短，较少分段和编号", PolishStyle.concise.rawValue)],
+            defaultValue: PolishStyle.standard.rawValue), to: container)
+    }
+
+    private func addPolishRow(_ row: NSView, to container: NSStackView) {
+        container.addArrangedSubview(row)
+        row.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
     }
 
     /// 润色模型默认值（留空时回落）。
@@ -4976,11 +5116,37 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         polishTestResultLabel?.stringValue = ""
     }
 
+    /// 学到了什么要看得见，否则无从判断自动学习有没有在工作。
+    private func autoLearnSummary(habits: [String]) -> String {
+        let json = config.loadConfig()
+        let entries = (json["term_corrections"] as? [[String: Any]] ?? []).filter { $0["source"] as? String == "auto" }
+        let rules = entries.filter { ($0["variants"] as? [String])?.isEmpty == false }.count
+        let pending = (json["term_correction_learning_candidates"] as? [[String: Any]])?.count ?? 0
+        var parts: [String] = []
+        if entries.count > rules { parts.append("\(entries.count - rules) 个易错词") }
+        if rules > 0 { parts.append("\(rules) 条改字规则") }
+        if pending > 0 { parts.append("\(pending) 处修改出现过一次（整理时已参考，再改一次就固定替换）") }
+        parts += habits
+        return parts.isEmpty ? "目前还没有学到内容。在输入框或历史记录里改过结果后，会显示在这里。" : "已学到：" + parts.joined(separator: "；")
+    }
+
+    @objc private func clearEditHabits(_ sender: NSButton) {
+        EditHabits().save()
+        invalidate(.vocabulary)
+    }
+
     private func makeAutoLearnCard() -> NSView {
         let card = makeCard()
 
-        let title = label("自动学习（词汇与风格）", size: 14, weight: .medium, color: theme.text)
-        let desc = label("根据你的日常输入自动学习常用词汇和表达习惯，越用越懂你。学到的词在下方列表可随时删除，删过的不再学。", size: 12, weight: .regular, color: theme.text3)
+        let title = label("自动学习（用词与排版习惯）", size: 14, weight: .medium, color: theme.text)
+        let desc = label("从你对结果的修改和历史记录里学习：改过的错词、识别时对时错的词、各场合的排版习惯。学到的词在下方列表可随时删除，删过的不再学。", size: 12, weight: .regular, color: theme.text3)
+        let habits = EditHabits.load().summaries
+        let learned = label(autoLearnSummary(habits: habits), size: 12, weight: .regular, color: theme.text2)
+        for text in [desc, learned] {
+            text.maximumNumberOfLines = 0
+            text.lineBreakMode = .byWordWrapping
+            text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
 
         let toggle = VPToggle(theme: theme, target: self, action: #selector(autoLearnChanged(_:)))
         toggle.setOn(config.bool(forKey: "term_corrections_auto_learn_enabled", defaultValue: true), animated: false)
@@ -4992,6 +5158,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         textStack.spacing = 2
         textStack.addArrangedSubview(title)
         textStack.addArrangedSubview(desc)
+        textStack.addArrangedSubview(learned)
+        if !habits.isEmpty {
+            textStack.setCustomSpacing(8, after: learned)
+            textStack.addArrangedSubview(VPButton(title: "清除排版习惯", style: .secondary, size: .small, theme: theme,
+                                                  target: self, action: #selector(clearEditHabits(_:))))
+        }
         textStack.setHuggingPriority(.defaultLow, for: .horizontal)
 
         let spacer = NSView()
@@ -5562,6 +5734,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         if let f = arkAPIKeyField {
             secretOK = config.saveSecret(f.stringValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "ark_api_key") && secretOK
         }
+        if let f = geminiAPIKeyField {
+            secretOK = config.saveSecret(f.stringValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "gemini_api_key") && secretOK
+        }
         // DashScope Key 在识别(百炼)和优化(通义千问)共用同一 config key，取两处非空的
         let dsBailian = bailianKeyField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let dsPolish = dashscopeAPIKeyField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -5671,7 +5846,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             bailianKeyField?.stringValue = field.stringValue
         }
         let modelFields: [NSTextField?] = [bigASRAPIKeyField, bailianKeyField,
-                                           dashscopeAPIKeyField, arkAPIKeyField]
+                                           dashscopeAPIKeyField, arkAPIKeyField, geminiAPIKeyField]
         guard modelFields.contains(where: { $0 === field }) else { return }
         persistModelFields()
     }
@@ -5880,7 +6055,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let output = makeWrappingLabel(
             historyOutputText(entry),
             size: 14, weight: .regular,
-            color: (isProcessing || isEmptyEntry) ? theme.text3 : theme.text)
+            color: (isProcessing || isEmptyEntry) ? theme.text3 : theme.text, selectable: !isEmptyEntry)
         cardOutputLabels[index] = output
 
         // 只在润色发生时（输出 != 原文）显示原文，避免重复
@@ -5909,12 +6084,25 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             dashed.translatesAutoresizingMaskIntoConstraints = false
             dashed.heightAnchor.constraint(equalToConstant: 1).isActive = true
 
-            let asr = makeWrappingLabel("原文 · " + entry.asr, size: 12, weight: .regular, color: theme.text3, mono: true)
+            let caption = label("原文", size: 12, weight: .medium, color: theme.text3)
+            let gap = NSView()
+            gap.translatesAutoresizingMaskIntoConstraints = false
+            gap.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            let copyRaw = VPButton(title: "复制原文", style: .secondary, size: .small,
+                                   theme: theme, target: self, action: #selector(copyHistoryOriginal(_:)))
+            copyRaw.tag = index
+            copyRaw.setContentHuggingPriority(.required, for: .horizontal)
+            let rawHeader = NSStackView(views: [caption, gap, copyRaw])
+            rawHeader.orientation = .horizontal
+            rawHeader.alignment = .centerY
+            let asr = makeWrappingLabel(entry.asr, size: 12, weight: .regular, color: theme.text3, mono: true, selectable: true)
 
             stack.addArrangedSubview(dashed)
+            stack.addArrangedSubview(rawHeader)
             stack.addArrangedSubview(asr)
             stack.setCustomSpacing(8, after: dashed)
-            widthConstrainedViews.append(contentsOf: [dashed, asr])
+            stack.setCustomSpacing(4, after: rawHeader)
+            widthConstrainedViews.append(contentsOf: [dashed, rawHeader, asr])
         }
 
         for v in widthConstrainedViews {
@@ -5977,7 +6165,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             bar.layer?.cornerRadius = 1.5
             bar.translatesAutoresizingMaskIntoConstraints = false
             bar.widthAnchor.constraint(equalToConstant: 3).isActive = true
-            let q = makeWrappingLabel(turn.asr, size: 14, weight: .semibold, color: theme.text)
+            let q = makeWrappingLabel(turn.asr, size: 14, weight: .semibold, color: theme.text, selectable: true)
             let qRow = NSStackView(views: [bar, q])
             qRow.orientation = .horizontal
             qRow.alignment = .top
@@ -5989,7 +6177,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
             let plain = AnswerPanel.plainText(fromMarkdown: turn.output)
             let a = makeWrappingLabel(plain.isEmpty ? "（没有回答）" : plain, size: 13.5, weight: .regular,
-                                      color: plain.isEmpty ? theme.text3 : theme.text2)
+                                      color: plain.isEmpty ? theme.text3 : theme.text2, selectable: !plain.isEmpty)
             stack.addArrangedSubview(a)
             widthConstrained.append(a)
             if k < turns.count - 1 { stack.setCustomSpacing(18, after: a) }
@@ -6013,6 +6201,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         guard allHistoryEntries.indices.contains(sender.tag) else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(AnswerPanel.plainText(fromMarkdown: allHistoryEntries[sender.tag].output), forType: .string)
+        confirmCopy(on: sender)
     }
 
     @objc private func showAskHistoryActions(_ sender: NSButton) {
@@ -6144,6 +6333,26 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         guard allHistoryEntries.indices.contains(sender.tag) else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(allHistoryEntries[sender.tag].output, forType: .string)
+        confirmCopy(on: sender)
+    }
+
+    @objc private func copyHistoryOriginal(_ sender: NSButton) {
+        guard allHistoryEntries.indices.contains(sender.tag) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(allHistoryEntries[sender.tag].asr, forType: .string)
+        confirmCopy(on: sender)
+    }
+
+    /// 按钮短暂变成「已复制」，让人知道点到了。
+    private func confirmCopy(on button: NSButton) {
+        guard button.isEnabled else { return }
+        let title = button.title
+        button.title = "已复制"
+        button.isEnabled = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak button] in
+            button?.title = title
+            button?.isEnabled = true
+        }
     }
 
     // MARK: - 历史条目操作（播放 / 导出 / 重润色 / 重转写 / 删除）
@@ -6298,7 +6507,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
                 guard let self = self else { return }
                 switch result {
                 case .success(let polished):
-                    let newOutput = polished.isEmpty ? entry.asr : polished
+                    let newOutput = polisher.finalizeOutput(polished.isEmpty ? entry.asr : polished)
                     _ = self.historyStore.updateEntry(matching: entry, newASR: nil, newOutput: newOutput)
                     self.endInlineProcessingRepolish(index: index)
                 case .failure(let err):
@@ -6395,8 +6604,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
                 let shouldPolish = polisher.isPolishEnabled() && polisher.meaningfulCharacterCount(in: rawText) > 10
                 let tPolish = Date()
                 let finish: (String) -> Void = { output in
-                    // 与主流水线一致：最后过一遍术语纠正（替换词）
-                    let corrected = polisher.applyConfiguredTermCorrections(to: output)
+                    // 与主流水线一致：最后过一遍术语纠正和标点收尾
+                    let corrected = polisher.finalizeOutput(output)
                     log(String(format: "History retry: 润色耗时 %.1fs, 全程 %.1fs, 输出 %d 字",
                                shouldPolish ? Date().timeIntervalSince(tPolish) : 0,
                                Date().timeIntervalSince(tStart), corrected.count))
@@ -7269,10 +7478,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     /// 多行自适应标签（用于历史正文/原文这类可能很长的文本，按真实宽度算高度，不会被截断）。
-    private func makeWrappingLabel(_ text: String, size: CGFloat, weight: NSFont.Weight, color: NSColor, mono: Bool = false) -> WrappingLabel {
+    private func makeWrappingLabel(_ text: String, size: CGFloat, weight: NSFont.Weight, color: NSColor, mono: Bool = false, selectable: Bool = false) -> WrappingLabel {
         let l = WrappingLabel(frame: .zero)
         l.isEditable = false
-        l.isSelectable = false
+        l.isSelectable = selectable
         l.isBordered = false
         l.drawsBackground = false
         l.stringValue = text

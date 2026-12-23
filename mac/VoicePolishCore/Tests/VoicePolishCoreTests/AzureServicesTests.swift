@@ -246,6 +246,107 @@ final class AzureServicesTests: XCTestCase {
         XCTAssertEqual(calls, 1)
     }
 
+    // MARK: - 润色延迟与断线
+
+    private func efforts(task: TextGenerationTask = .polish, deployment: String, rejecting: Set<String> = [],
+                         check: @escaping (Result<TextGenerationResult, Error>) -> Void = { _ in }) -> [String?] {
+        config.save(value: "reasoning", forKey: "azure_openai_model_family")
+        config.save(value: deployment, forKey: "azure_openai_deployment")
+        var seen: [String?] = []
+        AzureStubProtocol.handler = { r in
+            let json = try JSONSerialization.jsonObject(with: self.body(r)) as! [String: Any]
+            let effort = json["reasoning_effort"] as? String
+            seen.append(effort)
+            if let effort, rejecting.contains(effort) {
+                return .init(status: 400, body: #"{"error":{"code":"unsupported_value"}}"#)
+            }
+            return .init(body: self.response)
+        }
+        generate(task: task, check: check)
+        return seen
+    }
+
+    func testReasoningPolishRequestsNoReasoningForSpeed() {
+        XCTAssertEqual(efforts(deployment: "effort-none"), ["none"])
+        XCTAssertEqual(efforts(task: .translation, deployment: "effort-none"), ["none"])
+    }
+
+    func testStandardModelNeverReceivesReasoningEffort() {
+        AzureStubProtocol.handler = { r in
+            let json = try JSONSerialization.jsonObject(with: self.body(r)) as! [String: Any]
+            XCTAssertNil(json["reasoning_effort"])
+            return .init(body: self.response)
+        }
+        generate { XCTAssertEqual(try? $0.get().text, "Azure OpenAI") }
+    }
+
+    func testRejectedReasoningEffortStepsDownAndIsRemembered() {
+        let first = efforts(deployment: "effort-stepdown", rejecting: ["none", "minimal"]) {
+            XCTAssertEqual(try? $0.get().text, "Azure OpenAI")
+        }
+        XCTAssertEqual(first, ["none", "minimal", "low"])
+        XCTAssertEqual(efforts(deployment: "effort-stepdown", rejecting: ["none", "minimal"]), ["low"], "协商结果应记住")
+        XCTAssertEqual(efforts(deployment: "effort-omit", rejecting: ["none", "minimal", "low"]), ["none", "minimal", "low", nil])
+    }
+
+    func testReasoningEffortCanBeOverriddenOrLeftToService() {
+        config.save(value: "medium", forKey: "azure_openai_polish_reasoning_effort")
+        XCTAssertEqual(efforts(deployment: "effort-medium"), ["medium"])
+        config.save(value: "default", forKey: "azure_openai_polish_reasoning_effort")
+        XCTAssertEqual(efforts(deployment: "effort-default"), [nil])
+    }
+
+    func testUnrelatedBadRequestStillFails() {
+        config.save(value: "reasoning", forKey: "azure_openai_model_family")
+        config.save(value: "effort-broken", forKey: "azure_openai_deployment")
+        AzureStubProtocol.handler = { _ in .init(status: 400, body: #"{"error":{"code":"bad"}}"#) }
+        generate { result in
+            guard case .failure(let error) = result else { return XCTFail() }
+            XCTAssertEqual((error as? AzureServiceError)?.statusCode, 400)
+        }
+    }
+
+    func testLostConnectionIsResentOnceAndThenSurfaced() {
+        var calls = 0
+        AzureStubProtocol.handler = { _ in
+            calls += 1
+            return calls == 1 ? .init(error: URLError(.networkConnectionLost)) : .init(body: self.response)
+        }
+        generate { XCTAssertEqual(try? $0.get().text, "Azure OpenAI") }
+        XCTAssertEqual(calls, 2)
+
+        calls = 0
+        AzureStubProtocol.handler = { _ in calls += 1; return .init(error: URLError(.networkConnectionLost)) }
+        generate { result in
+            guard case .failure(let error) = result else { return XCTFail() }
+            XCTAssertEqual((error as? URLError)?.code, .networkConnectionLost)
+        }
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testPolishTimeoutScalesWithTextInsteadOfAlwaysWaitingAMinute() {
+        XCTAssertEqual(AzureTextGenerator.timeout(task: .polish, textCount: 50), 22, accuracy: 0.01)
+        XCTAssertEqual(AzureTextGenerator.timeout(task: .polish, textCount: 5000), 60)
+        XCTAssertEqual(AzureTextGenerator.timeout(task: .answer, textCount: 50), 90)
+    }
+
+    func testPrewarmOpensConnectionWithoutCredentialsOrContent() {
+        let warmed = expectation(description: "prewarm")
+        AzureStubProtocol.handler = { r in
+            XCTAssertEqual(r.httpMethod, "HEAD")
+            XCTAssertEqual(r.url?.absoluteString, "https://example.openai.azure.com/")
+            XCTAssertNil(r.value(forHTTPHeaderField: "api-key")); XCTAssertNil(r.value(forHTTPHeaderField: "Authorization"))
+            XCTAssertTrue(self.body(r).isEmpty)
+            warmed.fulfill()
+            return .init(status: 404)
+        }
+        AzureEndpoint.prewarm("https://example.openai.azure.com/openai/v1", session: session)
+        wait(for: [warmed], timeout: 2)
+        AzureStubProtocol.handler = { _ in XCTFail("无效地址不应发请求"); return .init() }
+        AzureEndpoint.prewarm("http://insecure.example.com", session: session)
+        AzureEndpoint.prewarm("", session: session)
+    }
+
     func testAzureKeyMigrationPreservesExistingKeyAndRemovesPlaintext() throws {
         try Data(#"{"azure_openai_api_key":"old-key","azure_speech_api_key":"speech-old","existing_setting":true}"#.utf8).write(to: config.configFileURL)
         config.reconcileSecrets()
@@ -446,15 +547,32 @@ final class AzureServicesTests: XCTestCase {
 
 final class FakeAzureTokenProvider: AzureTokenProviding {
     var result: Result<String, Error>
+    var subscription: String?
+    /// What `az` hands out once the cached token was dropped.
+    var afterDiscard: Result<String, Error>?
     private(set) var calls = 0
-    init(_ result: Result<String, Error>) { self.result = result }
+    init(_ result: Result<String, Error>, subscription: String? = nil) { self.result = result; self.subscription = subscription }
     func token(completion: @escaping (Result<String, Error>) -> Void) {
         calls += 1
-        DispatchQueue.global().async { completion(self.result) }
+        let result = self.result
+        DispatchQueue.global().async { completion(result) }
     }
+    func discard(_ token: String) { if let next = afterDiscard { result = next } }
+    func subscription(of token: String) -> String? { subscription }
 }
 
 final class AzureEntraAuthTests: XCTestCase {
+    func testHangingCLIIsStoppedInsteadOfBlockingEveryRecording() {
+        let started = Date()
+        XCTAssertThrowsError(try AzureCLITokenProvider.execute(URL(fileURLWithPath: "/bin/sleep"), ["5"], timeout: 0.2))
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+    }
+
+    func testCLIOutputIsReturnedWhenItFinishesInTime() throws {
+        let data = try AzureCLITokenProvider.execute(URL(fileURLWithPath: "/bin/echo"), ["ok"], timeout: 5)
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), "ok\n")
+    }
+
     var directory: URL!
     var config: VoicePolishConfig!
     var session: URLSession!
@@ -471,7 +589,7 @@ final class AzureEntraAuthTests: XCTestCase {
         settings.protocolClasses = [AzureStubProtocol.self]
         session = URLSession(configuration: settings)
         provider = FakeAzureTokenProvider(.success("entra-token"))
-        AzureConfiguration.tokenProvider = { [unowned self] tenant in self.tenants.append(tenant); return self.provider }
+        AzureConfiguration.tokenProvider = { [unowned self] login in self.tenants.append(login.tenant); return self.provider }
     }
     override func tearDownWithError() throws {
         AzureConfiguration.tokenProvider = AzureCLITokenProvider.shared
@@ -530,7 +648,7 @@ final class AzureEntraAuthTests: XCTestCase {
                 DispatchQueue.global().async { self.gate.wait(); completion(.success("late")) }
             }
         }
-        AzureConfiguration.tokenProvider = { _ in Slow(gate) }
+        AzureConfiguration.tokenProvider = { (_: AzureCLILogin) in Slow(gate) }
         AzureStubProtocol.handler = { _ in XCTFail("must not send"); return .init() }
         let done = expectation(description: "cancel")
         var count = 0
@@ -573,7 +691,7 @@ final class AzureCLITokenProviderTests: XCTestCase {
     func testRunsAzWithScopeAndTenantAndCachesUntilNearExpiry() {
         var now = Date(timeIntervalSince1970: 1_000)
         var runs: [[String]] = []
-        let provider = AzureCLITokenProvider(tenant: "contoso", locate: { URL(fileURLWithPath: "/opt/homebrew/bin/az") },
+        let provider = AzureCLITokenProvider(login: AzureCLILogin(tenant: "contoso"), locate: { URL(fileURLWithPath: "/opt/homebrew/bin/az") },
             run: { _, args in runs.append(args); return Data(#"{"accessToken":"t\#(runs.count)","expires_on":4600}"#.utf8) },
             now: { now })
         XCTAssertEqual(try? token(provider).get(), "t1")
@@ -586,12 +704,12 @@ final class AzureCLITokenProviderTests: XCTestCase {
     }
 
     func testMissingCLIAndLoginFailureExplainRecovery() {
-        let missing = AzureCLITokenProvider(tenant: nil, locate: { nil }, run: { _, _ in XCTFail(); return Data() }, now: Date.init)
+        let missing = AzureCLITokenProvider(login: AzureCLILogin(), locate: { nil }, run: { _, _ in XCTFail(); return Data() }, now: Date.init)
         XCTAssertTrue(token(missing).failureMessage.contains("Azure CLI"))
-        let loggedOut = AzureCLITokenProvider(tenant: nil, locate: { URL(fileURLWithPath: "/usr/bin/az") },
+        let loggedOut = AzureCLITokenProvider(login: AzureCLILogin(), locate: { URL(fileURLWithPath: "/usr/bin/az") },
             run: { _, _ in throw CocoaError(.executableLoad) }, now: Date.init)
         XCTAssertTrue(token(loggedOut).failureMessage.contains("az login"))
-        let garbage = AzureCLITokenProvider(tenant: nil, locate: { URL(fileURLWithPath: "/usr/bin/az") },
+        let garbage = AzureCLITokenProvider(login: AzureCLILogin(), locate: { URL(fileURLWithPath: "/usr/bin/az") },
             run: { _, _ in Data("not json".utf8) }, now: Date.init)
         if case .success = token(garbage) { XCTFail() }
     }

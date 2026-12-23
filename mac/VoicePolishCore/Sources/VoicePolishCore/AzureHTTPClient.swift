@@ -12,7 +12,9 @@ struct AzureHTTPResponse {
 }
 
 /// One bounded retry, only on explicit transient HTTP failures, to the same endpoint.
-/// Network errors are surfaced; an interrupted stream is never reissued over partial text.
+/// A connection dropped before any response is resent once: idle keep-alive connections are
+/// commonly closed by the service or the network. Other network errors are surfaced, and an
+/// interrupted stream is never reissued over partial text.
 final class AzureHTTPClient {
     private let session: URLSession
     init(session: URLSession) { self.session = session }
@@ -40,6 +42,7 @@ private final class AzureHTTPCall: NSObject, AIRequestCancelling, URLSessionData
     private var response: HTTPURLResponse?
     private var buffer = Data()
     private var attempt = 0
+    private var resent = false
     private let deadline: Date
     private let maxAttempts: Int
 
@@ -96,13 +99,24 @@ private final class AzureHTTPCall: NSObject, AIRequestCancelling, URLSessionData
     private func received(data: Data, response: HTTPURLResponse?, error: Error?) {
         lock.lock(); let stopped = completed; lock.unlock()
         guard !stopped else { return }
-        if let error { finish(.failure(error)); return }
+        if let error {
+            lock.lock()
+            let resend = !resent && !completed && onData == nil && (error as? URLError)?.code == .networkConnectionLost
+                && deadline.timeIntervalSinceNow > 1
+            if resend { resent = true }
+            lock.unlock()
+            if resend { start() } else { finish(.failure(error)) }
+            return
+        }
         guard let response else { finish(.failure(AzureServiceError.invalidResponse)); return }
         let result = AzureHTTPResponse(data: data, response: response, attempts: attempt)
         if (200..<300).contains(response.statusCode) { finish(.success(result)); return }
         let code = Self.errorCode(from: data)
         if code?.lowercased().contains("content_filter") == true {
             finish(.failure(AzureServiceError.contentFiltered)); return
+        }
+        if [400, 401, 403].contains(response.statusCode), Self.isTenantMismatch(data) {
+            finish(.failure(AzureServiceError.tenantMismatch)); return
         }
         let delay = Self.retryDelay(response)
         if [429, 500, 502, 503, 504].contains(response.statusCode), attempt < maxAttempts,
@@ -133,6 +147,12 @@ private final class AzureHTTPCall: NSObject, AIRequestCancelling, URLSessionData
               text.hasPrefix("MAI service returned an error:"),
               let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start <= end else { return nil }
         return parse(Data(text[start...end].utf8))
+    }
+
+    /// Reported as HTTP 400 with a sentence as its code. The message names both tenants, so only the verdict is kept.
+    private static func isTenantMismatch(_ data: Data) -> Bool {
+        guard data.count <= 65_536, let text = String(data: data, encoding: .utf8)?.lowercased() else { return false }
+        return text.contains("does not match resource tenant") || text.contains("tenant provided in token does not match")
     }
 
     private static func retryDelay(_ response: HTTPURLResponse) -> TimeInterval {

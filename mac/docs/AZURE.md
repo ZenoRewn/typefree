@@ -31,7 +31,7 @@ GPT 文件转写与文本可以使用同一资源的不同部署。Speech Fast �
 
 ## 首版行为
 
-- 文本整理和翻译保留现有提示词与语言口令规则；短句仍可能按原有规则直接输出。
+- 文本整理和翻译共用「整理力度」里选的提示词（见下文）和语言口令规则；10 个字以内的短句直接输出，不经过模型。
 - Azure 问答支持流式显示和最近六轮对话；**不联网搜索**，面板会明确显示。更换为 Azure GPT 不会继承千问的搜索能力。
 - 明确选择 Azure 后始终直连所选资源，包括缺 Key、会员优先或服务失败时；不会自动回退到托管通道或其他供应商。
 - 文件转写使用 16 kHz 单声道 PCM WAV。GPT 单次文件最多 25 MB；超限会提示分段，不截断音频。
@@ -47,11 +47,36 @@ GPT 文件转写与文本可以使用同一资源的不同部署。Speech Fast �
 
 Key 配置名称为 `azure_openai_api_key` 和 `azure_speech_api_key`。启动时沿用原有 Keychain 迁移机制。开发进程也可读取 `AZURE_OPENAI_API_KEY`／`AZURE_SPEECH_API_KEY`，但从 Finder 启动的 App 通常不继承终端环境变量，推荐使用设置页。
 
+
+## 整理速度与备用识别
+
+- 推理型部署默认关闭推理以加快整理，服务不接受时自动降级。可在「语音优化 → 思考强度」调整，或在 `config.json` 用 `azure_openai_polish_reasoning_effort` 指定，填 `default` 则由服务决定。
+- 用 `az login` 认证时，「语音优化 → 整理模型」会列出当前资源里可用的 OpenAI 聊天部署（约 15 秒，只读列表），选中后自动设置模型类型。其他认证方式仍手动填写部署名。
+- 微软文档（2026-12-23）中 6.1 系列只有 `gpt-6.1-sol` 和 `gpt-6.1-terra`，没有 Luna。Terra 可以关闭推理，适合整理；Sol 不能关闭，会慢一些。模型要先在 Azure 建好部署才会出现在列表里。
+
+## 整理力度
+
+- **标准（默认）**：一直在用的提示词。
+- **精简**：输出略短，但较少分段和编号。
+- 配置键 `polish_style`，取值 `standard` / `concise`，对所有整理服务生效。
+
+## Gemini
+
+Azure 不提供 Gemini，选「Gemini」后直连 Google，需要自己的 Google AI Studio Key（存钥匙串）。
+
+- 可选 `gemini-3.8-flash`（默认，思考强度 `low`，它的最低档）和 `gemini-3.5-flash-lite`（更快，`minimal`）。可在 `config.json` 用 `gemini_polish_model` 填其他模型。
+- 识别出的文字会发给 Google。按其价格页说明，免费额度内的内容可能用于改进产品，付费额度不会。
+- 没填 Key 时直接报错并输出原文，不会改走其他服务。
+- 主识别响应慢时会同时请求备用识别，先返回者胜出；这类录音会多计一次识别费用。
+
 ## Microsoft Entra ID 认证（复用本机 az login）
 
 设置页「Azure 连接 → 认证方式」选择「Microsoft Entra ID」后，不再需要 Key，请求改用 `Authorization: Bearer <token>`，scope 为 `https://cognitiveservices.azure.com/.default`。
 
-- 前提：已安装 Azure CLI 并执行 `az login`（多租户时可填写租户 ID，等价于 `--tenant`）。App 会依次查找 `PATH`、`/opt/homebrew/bin`、`/usr/local/bin` 中的 `az`。
+- 前提：已安装 Azure CLI 并执行 `az login`。App 会依次查找 `PATH`、`/opt/homebrew/bin`、`/usr/local/bin` 中的 `az`。
+- 「使用的登录」默认为自动：首次请求成功后记住该登录对应的订阅（`azure_cli_subscription`），之后用 `az account set` 或 `az login` 切换租户不影响听写。令牌与资源租户不符时，会改用 az 当前登录再试一次；不会逐个尝试其他租户。
+- 自动方式首次使用时，az 当前登录须在资源所在租户；不在时直接从下拉列表选择。列表来自本机 `az account list`，不请求 Azure 资源。
+- 旧配置中手填的租户 ID（`azure_tenant_id`）仍然有效，且优先于上面的选择。
 - 资源必须使用自定义子域名 endpoint（如 `https://资源名.cognitiveservices.azure.com`）；区域通用地址不接受 Entra 令牌。
 - 登录账号需要 RBAC 角色：Azure OpenAI 用 `Cognitive Services OpenAI User`，Speech/MAI 用 `Cognitive Services Speech User` 或 `Cognitive Services User`。
 - 令牌只缓存在内存中，过期前 5 分钟自动重新获取；App 不写入任何令牌文件。启用后可在资源上设置 `disableLocalAuth=true` 关闭 Key。
