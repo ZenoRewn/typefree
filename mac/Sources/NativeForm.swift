@@ -1,15 +1,18 @@
 // Author: Zeno Ren
-// 「系统设置」式的分组表单和原生控件。颜色只用系统语义色，深浅色、强调色、增强对比度都由系统处理。
+// 「系统设置」式的分组表单和原生控件。文字和分组底用系统语义色，强调色来自主题（AppTheme）。
 import AppKit
+import SwiftUI
 
 // MARK: - 控件
 
 /// 全 App 统一的按钮：系统按钮加上用途（主操作 / 次操作 / 破坏性）。
-final class VPButton: NSButton {
+final class VPButton: NSButton, ThemeRefreshable {
     enum Style { case primary, secondary, danger }
     enum Size { case regular, small }
+    private let style: Style
 
     init(title: String, style: Style = .secondary, size: Size = .regular, target: AnyObject?, action: Selector?) {
+        self.style = style
         super.init(frame: .zero)
         self.title = title
         self.target = target
@@ -19,7 +22,7 @@ final class VPButton: NSButton {
         font = .systemFont(ofSize: NSFont.systemFontSize(for: controlSize))
         switch style {
         case .primary:
-            bezelColor = .controlAccentColor
+            refreshTheme()
             if #available(macOS 26.0, *) { tintProminence = .primary }
         case .danger: hasDestructiveAction = true
         case .secondary: break
@@ -29,6 +32,20 @@ final class VPButton: NSButton {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func refreshTheme() {
+        if style == .primary { bezelColor = VPTheme.automatic.accentFill }
+    }
+}
+
+/// 系统分段控件，选中段用主题色。
+final class VPSegmentedControl: NSSegmentedControl, ThemeRefreshable {
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        refreshTheme()
+    }
+
+    func refreshTheme() { selectedSegmentBezelColor = VPTheme.automatic.accentFill }
 }
 
 /// 只有图标的按钮：平时不画边框，指针移上去才显示；必须给出文字说明。
@@ -50,15 +67,41 @@ final class SymbolButton: NSButton {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
 
-/// 系统开关，多一组 `isOn` / `setOn` 读写。
-final class VPToggle: NSSwitch {
+/// 系统开关。NSSwitch 不能换颜色，所以用 SwiftUI 的同一个系统开关，键盘和 VoiceOver 照常可用。
+final class VPToggle: NSView, ThemeRefreshable {
+    private final class Model: ObservableObject {
+        @Published var isOn = false
+        @Published var tint: Color?
+        var onChange: (() -> Void)?
+    }
+
+    private struct Content: View {
+        @ObservedObject var model: Model
+        let label: String
+
+        var body: some View {
+            Toggle(label, isOn: Binding(get: { model.isOn }, set: { model.isOn = $0; model.onChange?() }))
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .controlSize(.small)
+                .tint(model.tint)
+        }
+    }
+
+    private let model = Model()
+
     init(label: String, isOn: Bool = false, target: AnyObject?, action: Selector?) {
         super.init(frame: .zero)
-        controlSize = .small
-        self.target = target
-        self.action = action
-        self.isOn = isOn
-        setAccessibilityLabel(label)
+        model.isOn = isOn
+        model.onChange = { [weak self, weak target] in
+            guard let self, let action else { return }
+            NSApp.sendAction(action, to: target, from: self)
+        }
+        refreshTheme()
+        let content = NSHostingView(rootView: Content(model: model, label: label))
+        content.setContentHuggingPriority(.required, for: .horizontal)
+        content.setContentCompressionResistancePriority(.required, for: .horizontal)
+        Form.pin(content, to: self)
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
     }
@@ -66,13 +109,18 @@ final class VPToggle: NSSwitch {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     var isOn: Bool {
-        get { state == .on }
-        set { state = newValue ? .on : .off }
+        get { model.isOn }
+        set { model.isOn = newValue }
     }
 
     /// 设定开关状态（不触发 action）。
     func setOn(_ on: Bool, animated: Bool) {
-        if animated { animator().state = on ? .on : .off } else { isOn = on }
+        if animated { withAnimation { model.isOn = on } } else { isOn = on }
+    }
+
+    func refreshTheme() {
+        // 默认主题不指定颜色，由系统强调色决定
+        model.tint = AppTheme.current == .standard ? nil : Color(nsColor: VPTheme.automatic.accentFill)
     }
 }
 
@@ -365,7 +413,7 @@ extension Form {
     /// 分步说明的气泡：不展开页面，看完点别处就收起。
     static func stepsPopover(_ steps: [FormStep]) -> NSPopover {
         let rows = steps.map { step -> NSView in
-            let icon = symbol(step.symbol, size: 16, color: .controlAccentColor)
+            let icon = symbol(step.symbol, size: 16, color: VPTheme.automatic.accent)
             let title = text(step.title, weight: .semibold)
             let detail = note(step.detail)
             let texts = vstack([title, detail], spacing: 2)

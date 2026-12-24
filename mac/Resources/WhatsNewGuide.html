@@ -201,6 +201,10 @@
   .cursor.clk .prg{display:none}
   .cursor[data-tone="ask"] .prg{stroke:var(--ask)}
   .cursor[data-tone="ask"] .trk{fill:rgba(64,133,255,.1);stroke:rgba(64,133,255,.25)}
+  /* 按鼠标前先按住的键 */
+  .key{position:absolute;left:18px;top:-24px;min-width:22px;height:22px;padding:0 5px;border-radius:6px;display:grid;place-items:center;
+    font-size:13px;font-weight:600;color:#fff;background:var(--ask);box-shadow:0 1px 3px rgba(0,0,0,.25);opacity:0;transition:opacity .15s}
+  .cursor.key-on .key{opacity:1}
   @keyframes fill{to{stroke-dashoffset:0}}
 
   /* 问 AI 回答面板（屏幕右上角） */
@@ -294,6 +298,7 @@
           <div class="cursor" style="--x:404px;--y:200px" aria-hidden="true">
             <svg class="ring" viewBox="0 0 32 32"><circle class="trk" cx="16" cy="16" r="12"/><circle class="prg" cx="16" cy="16" r="12"/></svg>
             <svg class="arrow" viewBox="0 0 18 25"><path d="M1.5 1.5v18.2l4.6-4.4 3.1 7.3 3.1-1.3-3.1-7.2h6.4z" fill="#111" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/></svg>
+            <span class="key"></span>
           </div>
         </div>
 
@@ -440,6 +445,12 @@
         cursor.classList.add('down');
       },
       held() { cursor.classList.add('held'); },
+      key(text) {
+        const el = cursor && cursor.querySelector('.key');
+        if (!el) return;
+        if (text) el.textContent = text;
+        cursor.classList.toggle('key-on', Boolean(text));
+      },
       click() { cursor.classList.add('clk'); timers.push(setTimeout(() => cursor.classList.remove('clk'), 160)); },
       mini(on) { panel.classList.toggle('mini', Boolean(on)); },
       fade() { panel.classList.add('fade'); },
@@ -528,7 +539,7 @@
         c.cap('hidden');
         if (sayEl) { sayEl.classList.remove('show'); sayText.textContent = ''; }
         if (input) { c.type(''); c.focus(false); }
-        if (cursor) { c.up(); if (start) c.move(start[0], start[1], 0); }
+        if (cursor) { c.up(); c.key(''); if (start) c.move(start[0], start[1], 0); }
         c.trailOff();
         if (panel) { panel.classList.remove('show', 'listen', 'mini', 'fade'); c.foot(''); }
         stepText.textContent = '';
@@ -590,16 +601,19 @@
   // ---------- 第 2 页：随时问 AI ----------
   const A1 = 'RAG 就是「检索增强生成」：先从资料里找出和问题相关的内容，再交给大模型组织成回答。回答有依据，资料更新了也不用重新训练模型。';
   const A2 = '微调是把知识训练进模型本身，成本高、更新慢；RAG 不改模型，换掉资料就能更新，更适合经常变化的内容。';
+  let askKey = '⌘';   // 原生端传入；空字符串 = 直接按住空白处
+  const askHow = () => askKey ? `先按住 <b>${askKey}</b>，再<b>按住鼠标</b>` : '在<b>空白处按住鼠标</b>';
   const askScenes = [
     {
-      name: '按住提问', dur: 9200, still: 6800, desc: '看到不懂的，在<b>空白处按住鼠标</b>说出问题，回答出现在<b>右上角</b>。不用切窗口，也不用先复制什么。',
+      name: '按住提问', dur: 9200, still: 6800, desc: () => `看到不懂的，${askHow()}说出问题，回答出现在<b>右上角</b>。不用切窗口，也不用先复制什么。`,
       run(c) {
         let answer = null;
         c.reset([404, 200]);
         c.at(250, () => c.move(300, 150, 900));
-        c.at(1300, () => { c.down('ask'); c.step('找一块空白处，按住鼠标等待录音'); });
+        if (askKey) c.at(900, () => { c.key(askKey); c.step(`先按住 ${askKey}`); });
+        c.at(1300, () => { c.down('ask'); c.step(askKey ? '再按住鼠标，等待录音' : '找一块空白处，按住鼠标等待录音'); });
         c.at(1750, () => { c.held(); c.cap('rec', { glow: 'ask' }); c.step('亮蓝光，说出问题'); });
-        c.at(3500, () => { c.up(); c.step('松开'); c.cap('proc', { text: '→ AI' }); });
+        c.at(3500, () => { c.up(); c.key(''); c.step('松开'); c.cap('proc', { text: '→ AI' }); });
         c.at(4300, () => { c.cap('hidden'); c.step('回答出现在屏幕右上角'); c.panelOpen('RAG 是什么意思？'); answer = c.turn(''); });
         c.at(4900, () => c.stream(answer, A1, 2200));
         c.at(7800, () => c.move(404, 236, 900));
@@ -666,7 +680,6 @@
     },
     {
       title: '随时问 AI',
-      desc: '在<b>空白处按住鼠标</b>，说出问题，回答出现在<b>右上角</b>。<b>按住回答面板</b>可以接着问。',
       scenes: askScenes,
     },
     {
@@ -750,7 +763,7 @@
     const sc = s.scenes[j];
     pg.textContent = '新功能 ' + (p + 1) + ' / ' + slides.length + ' · ' + s.title;
     ttl.textContent = sc.name;
-    desc.innerHTML = sc.desc;
+    desc.innerHTML = typeof sc.desc === 'function' ? sc.desc() : sc.desc;
     tryEl.hidden = !s.tryable;
   }
 
@@ -789,8 +802,9 @@
 
   // 原生端调用：feature = 0/1/2 跳到该功能第一步；label = 末步按钮文案（首次「开始使用」，探索页「完成」）
   window.__guide = {
-    go(feature, label, only) {
+    go(feature, label, only, key) {
       if (label) finishLabel = label;
+      if (typeof key === 'string') askKey = key;
       steps = only ? allSteps.filter((st) => st.p === feature) : allSteps;
       dotsEl.hidden = Boolean(only);   // 只看一个功能时不显示功能圆点
       const n = steps.findIndex((st) => st.p === feature);

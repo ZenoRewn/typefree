@@ -364,10 +364,10 @@ private final class OverlayStylePreview: NSView {
     init(style: OverlayStyle) { self.style = style; super.init(frame: .zero) }
     required init?(coder: NSCoder) { fatalError() }
 
-    override var intrinsicContentSize: NSSize { NSSize(width: 148, height: 50) }
+    override var intrinsicContentSize: NSSize { NSSize(width: 124, height: 44) }
 
     override func draw(_ dirtyRect: NSRect) {
-        let pillW: CGFloat = 116, pillH: CGFloat = 30
+        let pillW = min(116, bounds.width), pillH: CGFloat = 30
         let rect = NSRect(x: (bounds.width - pillW) / 2, y: (bounds.height - pillH) / 2,
                           width: pillW, height: pillH)
         let radius = pillH / 2
@@ -427,15 +427,56 @@ private final class OverlayStylePreview: NSView {
     }
 }
 
-/// 可点选的浮窗样式磁贴：上方静态预览 + 下方标题；选中时描强调色粗边。
-private final class OverlayStyleTile: NSView {
-    let style: OverlayStyle
-    private let theme: VPTheme
+/// 小窗口缩略图：侧栏、文字、开关和按钮，用主题自己的颜色画，跟着当前深浅色走。
+private final class ThemePreview: NSView {
+    private let background, accent, fill: NSColor
+
+    init(_ palette: ThemePalette) {
+        background = AppTheme.color(\.window, system: .windowBackgroundColor, of: palette)
+        accent = AppTheme.color(\.tint, system: .controlAccentColor, of: palette)
+        fill = AppTheme.color(\.fill, system: .controlAccentColor, of: palette)
+        super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize { NSSize(width: 96, height: 60) }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let frame = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let outline = NSBezierPath(roundedRect: frame, xRadius: 6, yRadius: 6)
+        NSGraphicsContext.saveGraphicsState()
+        outline.addClip()
+        background.setFill()
+        frame.fill()
+        let side = (frame.width * 0.32).rounded()
+        NSColor.quaternarySystemFill.setFill()
+        NSRect(x: frame.minX, y: frame.minY, width: side, height: frame.height).fill()
+        func bar(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat, _ color: NSColor, radius: CGFloat? = nil) {
+            color.setFill()
+            let radius = radius ?? height / 2
+            NSBezierPath(roundedRect: NSRect(x: x, y: y, width: width, height: height), xRadius: radius, yRadius: radius).fill()
+        }
+        bar(5, 9, side - 9, 9, fill, radius: 3)
+        for y in [25, 35] as [CGFloat] { bar(8, y, 4, 4, accent); bar(15, y, side - 21, 4, .tertiaryLabelColor) }
+        let x = side + 8, width = frame.width - side - 16
+        bar(x, 11, width * 0.7, 5, .secondaryLabelColor)
+        bar(x, 22, width * 0.45, 4, .tertiaryLabelColor)
+        bar(frame.maxX - 8 - 15, 20, 15, 8, fill)
+        bar(frame.maxX - 8 - 7, 21, 6, 6, .white)
+        bar(frame.maxX - 8 - 24, 42, 24, 9, fill, radius: 3)
+        NSGraphicsContext.restoreGraphicsState()
+        NSColor.separatorColor.setStroke()
+        outline.stroke()
+    }
+}
+
+/// 可点选的磁贴：上方预览 + 下方标题；选中时描强调色粗边。
+private final class ChoiceTile: NSView, ThemeRefreshable {
+    private let theme = VPTheme.automatic
     var onSelect: (() -> Void)?
 
-    init(style: OverlayStyle, theme: VPTheme) {
-        self.style = style
-        self.theme = theme
+    init(title: String, preview: NSView) {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 10
@@ -444,12 +485,11 @@ private final class OverlayStyleTile: NSView {
         layer?.borderWidth = 1
         layer?.setAppearanceBorder(theme.sep)
 
-        let preview = OverlayStylePreview(style: style)
         preview.translatesAutoresizingMaskIntoConstraints = false
         setAccessibilityElement(true)
         setAccessibilityRole(.radioButton)
-        setAccessibilityLabel(style.title)
-        let titleLabel = NSTextField(labelWithString: style.title)
+        setAccessibilityLabel(title)
+        let titleLabel = NSTextField(labelWithString: title)
         titleLabel.font = .preferredFont(forTextStyle: .callout)
         titleLabel.textColor = theme.text
         titleLabel.alignment = .center
@@ -457,19 +497,26 @@ private final class OverlayStyleTile: NSView {
 
         addSubview(preview)
         addSubview(titleLabel)
+        let size = preview.intrinsicContentSize
+        let natural = preview.widthAnchor.constraint(equalToConstant: size.width)
+        natural.priority = .defaultLow   // 窗口窄时预览跟着变窄
+        preview.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         NSLayoutConstraint.activate([
-            preview.topAnchor.constraint(equalTo: topAnchor, constant: 14),
+            preview.topAnchor.constraint(equalTo: topAnchor, constant: 12),
             preview.centerXAnchor.constraint(equalTo: centerXAnchor),
-            preview.widthAnchor.constraint(equalToConstant: 148),
-            preview.heightAnchor.constraint(equalToConstant: 50),
-            titleLabel.topAnchor.constraint(equalTo: preview.bottomAnchor, constant: 10),
+            preview.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 8),
+            natural,
+            preview.heightAnchor.constraint(equalToConstant: size.height),
+            titleLabel.topAnchor.constraint(equalTo: preview.bottomAnchor, constant: 8),
             titleLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
-            titleLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -14),
+            titleLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
         ])
     }
     required init?(coder: NSCoder) { fatalError() }
 
     override func accessibilityPerformPress() -> Bool { onSelect?(); return true }
+
+    func refreshTheme() { subviews.forEach { $0.needsDisplay = true } }
 
     func setSelected(_ selected: Bool) {
         setAccessibilityValue(selected ? 1 : 0)
@@ -680,6 +727,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         window.isReleasedWhenClosed = false
         super.init(window: window)
         window.delegate = self
+        window.backgroundColor = theme.bg
         applyMainWindowAppearance()   // 先定外观再建页面，颜色第一次就按对的深浅上
         setupShell()
         loadVocabularyEntries()
@@ -758,6 +806,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             name: MainWindowAppearance.didChangeNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(themeDidChange),
+            name: AppTheme.didChangeNotification,
+            object: nil
+        )
     }
 
     // MARK: - 外观（只管主窗口）
@@ -770,6 +824,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         MainWindowAppearance.applied = appearance
         guard window.appearance?.name != appearance.name else { return }
         window.appearance = appearance
+    }
+
+    /// 只重新取色，不重建页面：滚动位置和没写完的内容都留着。
+    @objc private func themeDidChange() {
+        window?.backgroundColor = VPTheme.automatic.bg
+        sidebar.refreshTheme()
+        systemColorsDidChange()
     }
 
     @objc private func systemColorsDidChange() {
@@ -1285,7 +1346,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return Form.section(rows: [
             Form.wide(Form.vstack([line, detail], spacing: 10), vertical: 18),
             Form.row(symbol: Form.symbol("cursorarrow.click"), "也可以用鼠标和语音口令",
-                     detail: "按住输入框说话，按住空白处问 AI，结尾说「用英文」就翻译。", control: more),
+                     detail: "按住输入框说话，\(Self.askGesture)问 AI，结尾说「用英文」就翻译。", control: more),
         ])
     }
 
@@ -1662,7 +1723,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private func makeSoftTag(_ text: String) -> NSView { makeTag(text, bg: Self.softFill, fg: theme.text3) }
 
     /// 深标签（强调色底 + onAccent 文字），如「推荐」。
-    private func makeDarkTag(_ text: String) -> NSView { makeTag(text, bg: theme.accent, fg: theme.onAccent) }
+    private func makeDarkTag(_ text: String) -> NSView { makeTag(text, bg: theme.accentFill, fg: theme.onAccent) }
 
     private func makeTag(_ text: String, bg: NSColor, fg: NSColor, size: CGFloat = 11) -> NSView {
         let v = NSView()
@@ -2229,9 +2290,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
                               target: self, action: #selector(mouseHoldToTalkChanged(_:))),
             rows: makeMouseHoldRows()))
         stack.addArrangedSubview(makeExploreSection(
-            .ask, .ask, title: "随时问 AI", summary: "在空白处按住鼠标提问，答案显示在旁边。",
+            .ask, .ask, title: "随时问 AI", summary: "\(Self.askGesture)提问，答案显示在旁边。",
             control: VPToggle(label: "随时问 AI", isOn: MouseHoldToTalkSettings.isAskEnabled,
-                              target: self, action: #selector(mouseHoldAskChanged(_:)))))
+                              target: self, action: #selector(mouseHoldAskChanged(_:))),
+            rows: [makeAskTriggerRow()]))
         stack.addArrangedSubview(makeExploreSection(
             .translation, .translate, title: "语音翻译", summary: "说中文，直接输入英文、日文等其他语言。",
             rows: makeTranslationRows()))
@@ -2267,7 +2329,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             FormStep(symbol: "info.circle", title: "微信和触控板", detail: "微信里只在聊天窗口底部输入区的左半边生效，会代替微信自带的按住说话。不建议在触控板上使用。"),
         ]
         case .ask: return [
-            FormStep(symbol: "cursorarrow.click", title: "按住空白处提问", detail: "松开后显示回答。输入框、按钮和链接不会触发。"),
+            MouseHoldToTalkSettings.askKeySymbol.map {
+                FormStep(symbol: "cursorarrow.click", title: "先按住 \($0)，再按住鼠标提问", detail: "松开鼠标后显示回答。在输入框里也能用；按钮、链接和视频上不会触发。")
+            } ?? FormStep(symbol: "cursorarrow.click", title: "按住空白处提问", detail: "松开后显示回答。输入框、按钮和链接不会触发。"),
             FormStep(symbol: "bubble.left.and.bubble.right", title: "按住回答，继续追问", detail: "AI 会结合前面的对话回答。"),
             FormStep(symbol: "pin", title: "点图钉，固定回答", detail: "没有固定时，点别处会收起，指针移回来再展开。"),
             FormStep(symbol: "clock.arrow.circlepath", title: "在历史记录里回看", detail: "同一话题的多轮问答会合并显示。"),
@@ -2290,16 +2354,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     // MARK: - Page: Settings
 
     private func buildSettings(into stack: NSStackView) {
-        let appearance = NSSegmentedControl(labels: ["跟随系统", "浅色", "深色"], trackingMode: .selectOne,
+        let appearance = VPSegmentedControl(labels: ["跟随系统", "浅色", "深色"], trackingMode: .selectOne,
                                             target: self, action: #selector(mainWindowAppearanceChanged(_:)))
         appearance.selectedSegment = Self.appearanceOptions.firstIndex(of: MainWindowAppearance.current) ?? 0
-        appearance.setAccessibilityLabel("外观")
+        appearance.setAccessibilityLabel("深浅色")
         stack.addArrangedSubview(Form.section("通用", rows: [
             Form.row("登录时启动", detail: "登录这台 Mac 后在后台打开 Typcho。", control:
                 VPToggle(label: "登录时启动", isOn: LaunchAtLogin.isEnabled, target: self, action: #selector(launchAtLoginChanged(_:)))),
             Form.row("在程序坞中显示", detail: "关闭后仍可从菜单栏图标打开。", control:
                 VPToggle(label: "在程序坞中显示", isOn: DockIcon.isShown, target: self, action: #selector(dockIconChanged(_:)))),
-            Form.row("外观", control: appearance),
+        ]))
+
+        stack.addArrangedSubview(Form.section("外观", rows: [
+            Form.row("深浅色", control: appearance),
+            makeThemeRow(),
         ]))
 
         stack.addArrangedSubview(Form.section("快捷键", rows: [
@@ -2331,26 +2399,39 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         ]))
     }
 
-    /// 录音浮窗的配色：直接画出样子，点哪张选哪张。
+    /// 录音浮窗的配色
     private func makeOverlayStyleRow() -> NSView {
-        let tiles = OverlayStyle.allCases.map { OverlayStyleTile(style: $0, theme: theme) }
+        makeTileRow("浮窗配色", accessory: VPButton(title: "预览", target: self, action: #selector(previewOverlayStyle)),
+                    options: OverlayStyle.allCases, selected: .current,
+                    tile: { ChoiceTile(title: $0.title, preview: OverlayStylePreview(style: $0)) }) {
+            UserDefaults.standard.set($0.rawValue, forKey: OverlayStyle.userDefaultsKey)
+        }
+    }
+
+    private func makeThemeRow() -> NSView {
+        makeTileRow("主题", detail: "「默认」的强调色跟随系统设置。", options: ThemePalette.all, selected: AppTheme.current,
+                    tile: { ChoiceTile(title: $0.title, preview: ThemePreview($0)) }, onSelect: AppTheme.select)
+    }
+
+    /// 直接画出样子，点哪张选哪张。
+    private func makeTileRow<Option: Equatable>(_ title: String, detail: String? = nil, accessory: NSView? = nil,
+                                                options: [Option], selected: Option,
+                                                tile makeTile: (Option) -> ChoiceTile, onSelect: @escaping (Option) -> Void) -> NSView {
+        let tiles = options.map(makeTile)
         let row = Form.hstack(tiles, spacing: 12)
         row.distribution = .fillEqually
         row.setAccessibilityElement(true)
         row.setAccessibilityRole(.radioGroup)
-        row.setAccessibilityLabel("浮窗配色")
-        for tile in tiles {
-            tile.setSelected(tile.style == OverlayStyle.current)
+        row.setAccessibilityLabel(title)
+        for (option, tile) in zip(options, tiles) {
+            tile.setSelected(option == selected)
             tile.onSelect = { [weak tile, weak row] in
-                guard let tile else { return }
-                UserDefaults.standard.set(tile.style.rawValue, forKey: OverlayStyle.userDefaultsKey)
-                for case let option as OverlayStyleTile in row?.arrangedSubviews ?? [] {
-                    option.setSelected(option.style == tile.style)
-                }
+                onSelect(option)
+                for case let other as ChoiceTile in row?.arrangedSubviews ?? [] { other.setSelected(other === tile) }
             }
         }
-        let header = Form.hstack([Form.text("浮窗配色"), Form.spacer(),
-                                  VPButton(title: "预览", target: self, action: #selector(previewOverlayStyle))])
+        let heading = Form.vstack([Form.text(title), detail.map { Form.note($0) }].compactMap { $0 }, spacing: 2)
+        let header = Form.hstack([heading, Form.spacer(), accessory].compactMap { $0 })
         let column = Form.vstack([header, row], spacing: 10)
         for view in [header, row] { view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true }
         return Form.wide(column, vertical: 10)
@@ -2992,6 +3073,26 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         ]
     }
 
+    /// 句子里怎么称呼问 AI 的手势
+    private static var askGesture: String {
+        MouseHoldToTalkSettings.askKeySymbol.map { "按住 \($0) 再按住鼠标" } ?? "按住空白处"
+    }
+
+    private func makeAskTriggerRow() -> NSView {
+        let trigger = MouseHoldPreferences.askTrigger(config: config)
+        let popup = VPDropdown(label: "怎样触发问 AI", items: [
+            VPDropdown.Item(value: MouseHoldAskTrigger.modifier.rawValue, title: "\(MouseHoldToTalkSettings.askModifier.symbol) + 按住鼠标（推荐）"),
+            VPDropdown.Item(value: MouseHoldAskTrigger.blank.rawValue, title: "按住空白处"),
+        ], selectedValue: trigger.rawValue)
+        popup.onSelect = { [weak self] in
+            self?.config.save(value: $0, forKey: MouseHoldPreferences.askTriggerKey)
+            self?.invalidate(.explore, .home)
+        }
+        return Form.row("怎样触发", detail: trigger == .modifier
+            ? "不会和「鼠标长按说话」混淆，在输入框里也能提问。"
+            : "少数 App 的输入框认不出来，在那里说的话会被当成提问。", control: popup)
+    }
+
     private func makeTranslationRows() -> [NSView] {
         let popup = VPDropdown(label: "默认输出语言", items: [], selectedValue: "")
         popup.onSelect = { [config] in config.save(value: $0, forKey: OutputLanguage.defaultConfigKey) }
@@ -3039,7 +3140,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             field.setAccessibilityLabel("\(language.name)的口令")
             outputLanguagePhraseFields[language.id] = field
             let toggle = VPToggle(label: language.name, isOn: language.enabled, target: self, action: #selector(outputLanguageToggled(_:)))
-            toggle.controlSize = .small
             toggle.identifier = NSUserInterfaceItemIdentifier(language.id)
             var controls: [NSView] = [field]
             if !language.isBuiltin {
@@ -3423,7 +3523,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     private func makeHistoryRow(_ parts: [NSView], menu: @escaping () -> NSMenu?) -> NSView {
         let column = Form.vstack(parts, spacing: 8)
-        for view in parts { view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true }
+        // 首行右端是图标按钮，自带 6pt 留白，往外放一点才和下面的文字右对齐
+        for (i, view) in parts.enumerated() {
+            view.widthAnchor.constraint(equalTo: column.widthAnchor, constant: i == 0 ? 0 : -6).isActive = true
+        }
         let row = ContextMenuView()
         row.makeMenu = menu
         Form.pin(column, to: row, insets: NSEdgeInsets(top: 10, left: Form.inset, bottom: 14, right: Form.inset - 6))
@@ -3442,7 +3545,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let toggle = DisclosureButton("原文") { body.isHidden = !$0 }
         let copy = VPButton(title: "复制原文", size: .small, target: self, action: #selector(copyHistoryOriginal(_:)))
         copy.tag = index
-        let header = Form.hstack([toggle, copy], spacing: 10)
+        let header = Form.hstack([toggle, copy, Form.spacer()], spacing: 10)
         let column = Form.vstack([header, body], spacing: 6)
         column.detachesHiddenViews = true
         body.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
@@ -4047,7 +4150,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     private func makeVocabListSection() -> NSView {
-        let filter = NSSegmentedControl(labels: ["全部", "自动学习", "手动添加"], trackingMode: .selectOne,
+        let filter = VPSegmentedControl(labels: ["全部", "自动学习", "手动添加"], trackingMode: .selectOne,
                                         target: self, action: #selector(vocabFilterChanged(_:)))
         filter.selectedSegment = vocabFilter
         filter.setAccessibilityLabel("筛选词条")
@@ -4282,7 +4385,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     // MARK: - Page: About
 
     private func buildAbout(into stack: NSStackView) {
-        let mark = makeTypchoMark(box: 88, corner: 20, boxColor: theme.accent, waveColor: theme.onAccent)
+        let mark = makeTypchoMark(box: 88, corner: 20, boxColor: theme.accentFill, waveColor: theme.onAccent)
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
         var views: [NSView] = [
             mark, Form.text("Typcho", style: .largeTitle, weight: .semibold),
@@ -4358,6 +4461,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         l.maximumNumberOfLines = 0
         l.cell?.wraps = true
         l.cell?.isScrollable = false
+        l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)   // 窗口变窄时换行，不把页面撑住
         return l
     }
 

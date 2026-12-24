@@ -1,7 +1,7 @@
 // Author: Zeno Ren
 import AppKit
 
-/// 探索页每个用法前的小示意图：画出该在哪里按、按下去得到什么。只用系统色，深浅色自动切换。
+/// 探索页每个用法前的小示意图：画出该在哪里按、按下去得到什么。颜色跟随主题和深浅色。
 final class GestureIllustration: NSView {
     enum Kind { case dictate, ask, translate }
     private let kind: Kind
@@ -27,24 +27,25 @@ final class GestureIllustration: NSView {
             capsule(center: NSPoint(x: 62, y: 38))
             let field = NSRect(x: 12, y: 54, width: 100, height: 15)
             fill(field, radius: 4, .quaternarySystemFill)
-            stroke(field, radius: 4, .controlAccentColor)
+            stroke(field, radius: 4, VPTheme.automatic.accent)
             press(at: NSPoint(x: 78, y: 61))
         case .ask:
             line(x: 12, y: 13, width: 46); line(x: 12, y: 21, width: 34); line(x: 12, y: 29, width: 42)
             let answer = NSRect(x: 66, y: 12, width: 47, height: 37)
-            fill(answer, radius: 6, VPTheme.tint(.controlAccentColor, 0.16))
-            symbol("sparkles", size: 9, .controlAccentColor, center: NSPoint(x: 75, y: 21))
-            line(x: 82, y: 19, width: 23, .controlAccentColor)
-            line(x: 72, y: 29, width: 33, VPTheme.tint(.controlAccentColor, 0.45))
-            line(x: 72, y: 37, width: 24, VPTheme.tint(.controlAccentColor, 0.45))
+            fill(answer, radius: 6, VPTheme.tint(VPTheme.automatic.accent, 0.16))
+            symbol("sparkles", size: 9, VPTheme.automatic.accent, center: NSPoint(x: 75, y: 21))
+            line(x: 82, y: 19, width: 23, VPTheme.automatic.accent)
+            line(x: 72, y: 29, width: 33, VPTheme.tint(VPTheme.automatic.accent, 0.45))
+            line(x: 72, y: 37, width: 24, VPTheme.tint(VPTheme.automatic.accent, 0.45))
             press(at: NSPoint(x: 38, y: 55))
+            if let key = MouseHoldToTalkSettings.askKeySymbol { keycap(key, center: NSPoint(x: 17, y: 57)) }
         case .translate:
             let said = NSRect(x: 12, y: 13, width: 54, height: 21)
             fill(said, radius: 7, .tertiarySystemFill)
             text("明天见", .secondaryLabelColor, in: said)
             symbol("arrow.turn.down.right", size: 11, .secondaryLabelColor, center: NSPoint(x: 26, y: 52))
             let output = NSRect(x: 38, y: 42, width: 74, height: 21)
-            fill(output, radius: 7, VPTheme.tint(.controlAccentColor, 0.16))
+            fill(output, radius: 7, VPTheme.tint(VPTheme.automatic.accent, 0.16))
             text("See you", .labelColor, in: output)
         }
     }
@@ -79,10 +80,18 @@ final class GestureIllustration: NSView {
     /// 按住鼠标：指针尖端一圈光晕
     private func press(at point: NSPoint) {
         for (radius, alpha) in [(11, 0.16), (6, 0.32)] as [(CGFloat, CGFloat)] {
-            VPTheme.tint(.controlAccentColor, alpha).setFill()
+            VPTheme.tint(VPTheme.automatic.accent, alpha).setFill()
             NSBezierPath(ovalIn: NSRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2)).fill()
         }
         symbol("cursorarrow", size: 14, .labelColor, center: NSPoint(x: point.x + 4, y: point.y + 6))
+    }
+
+    /// 按鼠标前先按住的键
+    private func keycap(_ key: String, center: NSPoint) {
+        let rect = NSRect(x: center.x - 9, y: center.y - 9, width: 18, height: 18)
+        fill(rect, radius: 5, .controlBackgroundColor)
+        stroke(rect, radius: 5, .tertiaryLabelColor)
+        text(key, .labelColor, in: rect)
     }
 
     private func symbol(_ name: String, size: CGFloat, _ color: NSColor, center: NSPoint) {

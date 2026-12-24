@@ -1,9 +1,43 @@
 import AppKit
 import QuartzCore
 import ObjectiveC
+#if canImport(VoicePolishCore)
+import VoicePolishCore
+#endif
 
-/// 界面颜色只用系统语义色：深浅色、增强对比度和用户选的强调色都由系统处理。
-/// 品牌色放在 Assets.xcassets 的 AccentColor 里，用户没有另选强调色时就是它。
+/// 当前主题。颜色都是动态的：取色时才看选了哪个主题、现在是浅色还是深色。
+enum AppTheme {
+    static let userDefaultsKey = "AppTheme"
+    static let didChangeNotification = Notification.Name("TypchoThemeDidChange")
+
+    static var current: ThemePalette { .named(UserDefaults.standard.string(forKey: userDefaultsKey)) }
+
+    static func select(_ palette: ThemePalette) {
+        guard palette != current else { return }
+        UserDefaults.standard.set(palette.id, forKey: userDefaultsKey)
+        NotificationCenter.default.post(name: didChangeNotification, object: nil)
+    }
+
+    /// `palette` 不传就跟随当前主题；默认主题没有自己的颜色，用 `system`。
+    static func color(_ part: KeyPath<ThemePalette.Shade, UInt32>, system: NSColor, of palette: ThemePalette? = nil) -> NSColor {
+        NSColor(name: nil) { appearance in
+            guard let shade = (palette ?? current).shade(dark: VPTheme.isDark(appearance)) else {
+                return VPTheme.resolve(system, in: appearance)
+            }
+            let hex = shade[keyPath: part]
+            return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                           blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        }
+    }
+}
+
+/// 颜色存在控件自己身上（按钮底色、开关、分段选中色）的视图，换主题时重新取一次。
+protocol ThemeRefreshable: AnyObject {
+    func refreshTheme()
+}
+
+/// 文字、分隔线、分组底只用系统语义色：深浅色和增强对比度由系统处理。强调色和窗口底色来自主题；
+/// 默认主题的强调色就是系统强调色，用户没有另选时是 Assets.xcassets 里的品牌色 AccentColor。
 /// Author: Zeno Ren.
 struct VPTheme {
     let bg: NSColor
@@ -14,27 +48,30 @@ struct VPTheme {
     let text2: NSColor
     let text3: NSColor
     let sep: NSColor
-    let accent: NSColor
+    let accent: NSColor         // 图标、线条、强调文字
+    let accentFill: NSColor     // 实心底：按钮、开关、选中行
     let accentSoft: NSColor
     let onAccent: NSColor       // 强调色实心底上的文字
     let danger: NSColor
     let ok: NSColor
 
-    static let automatic = VPTheme(
-        bg: .windowBackgroundColor,
+    /// 每次取到的都是新的颜色对象：换主题后给控件重新赋值，同一个对象会被系统当成没变而不重画。
+    static var automatic: VPTheme { VPTheme(
+        bg: AppTheme.color(\.window, system: .windowBackgroundColor),
         card: .quaternarySystemFill,
         cardAlt: .tertiarySystemFill,
-        answerBackground: .textBackgroundColor,
+        answerBackground: AppTheme.color(\.window, system: .textBackgroundColor),
         text: .labelColor,
         text2: .secondaryLabelColor,
         text3: .secondaryLabelColor,   // 说明文字也要读得清，不用更浅的三级色
         sep: .separatorColor,
-        accent: .controlAccentColor,
-        accentSoft: tint(.controlAccentColor, 0.14),
+        accent: AppTheme.color(\.tint, system: .controlAccentColor),
+        accentFill: AppTheme.color(\.fill, system: .controlAccentColor),
+        accentSoft: tint(AppTheme.color(\.tint, system: .controlAccentColor), 0.14),
         onAccent: .alternateSelectedControlTextColor,
         danger: .systemRed,
         ok: .systemGreen
-    )
+    ) }
 
     static func isDark(_ appearance: NSAppearance) -> Bool {
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -46,13 +83,14 @@ struct VPTheme {
 
     /// 系统色加透明度后仍随外观和强调色变化。
     static func tint(_ color: NSColor, _ alpha: CGFloat) -> NSColor {
-        NSColor(name: nil) { appearance in
-            var result = color
-            appearance.performAsCurrentDrawingAppearance {
-                result = (color.usingColorSpace(.sRGB) ?? color).withAlphaComponent(alpha)
-            }
-            return result
-        }
+        NSColor(name: nil) { resolve(color, in: $0).withAlphaComponent(alpha) }
+    }
+
+    /// 动态颜色在某个外观下的实际颜色
+    static func resolve(_ color: NSColor, in appearance: NSAppearance) -> NSColor {
+        var result = color
+        appearance.performAsCurrentDrawingAppearance { result = color.usingColorSpace(.sRGB) ?? color }
+        return result
     }
 }
 
@@ -178,6 +216,7 @@ class AppearanceObservingView: NSView {
             }
             func refreshView(_ view: NSView) {
                 if let layer = view.layer { refreshLayer(layer) }
+                (view as? ThemeRefreshable)?.refreshTheme()
                 view.needsDisplay = true
                 view.subviews.forEach(refreshView)
             }

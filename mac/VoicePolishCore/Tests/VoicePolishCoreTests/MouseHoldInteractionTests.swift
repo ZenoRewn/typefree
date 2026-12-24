@@ -87,4 +87,39 @@ final class MouseHoldInteractionTests: XCTestCase {
         config.save(value: "deleted-custom-language", forKey: MouseHoldPreferences.translationLanguageKey)
         XCTAssertEqual(MouseHoldPreferences.translationLanguage(config: config).id, "en")
     }
+
+    // MARK: 同一个长按分给「口述」还是「问 AI」
+
+    private func intent(_ place: MouseHoldIntent.Place, key: Bool, dictate: Bool = true, ask: Bool = true,
+                        trigger: MouseHoldAskTrigger = .modifier) -> MouseHoldIntent? {
+        MouseHoldIntent.resolve(place: place, modifierHeld: key, dictateEnabled: dictate, askEnabled: ask, trigger: trigger)
+    }
+
+    func testPlainHoldNeverAsksWhenAskNeedsAModifier() {
+        XCTAssertEqual(intent(.input, key: false), .dictate)
+        XCTAssertNil(intent(.blank, key: false), "认不出的输入框会被判成空白处，这时不能把要输入的话拿去提问")
+        XCTAssertNil(intent(.other, key: false))
+    }
+
+    func testModifierHoldAlwaysAsksEvenInsideInputs() {
+        XCTAssertEqual(intent(.blank, key: true), .ask)
+        XCTAssertEqual(intent(.input, key: true), .ask, "整页都是编辑区的 App 里也要能提问")
+        XCTAssertNil(intent(.other, key: true), "按钮、链接、视频上松手会触发点击")
+        XCTAssertNil(intent(.blank, key: true, ask: false))
+        XCTAssertNil(intent(.input, key: true, ask: false), "关掉问 AI 后，带修饰键的长按不能变成口述")
+    }
+
+    func testBlankTriggerKeepsTheOldPlaceBasedRule() {
+        XCTAssertEqual(intent(.blank, key: false, trigger: .blank), .ask)
+        XCTAssertEqual(intent(.input, key: false, trigger: .blank), .dictate)
+        XCTAssertNil(intent(.blank, key: true, trigger: .blank))
+        XCTAssertNil(intent(.input, key: true, trigger: .blank))
+        XCTAssertNil(intent(.input, key: false, dictate: false, trigger: .blank))
+    }
+
+    func testAskTriggerDefaultsToModifierAndIgnoresUnknownValues() {
+        XCTAssertEqual(MouseHoldPreferences.askTrigger(from: nil), .modifier)
+        XCTAssertEqual(MouseHoldPreferences.askTrigger(from: "???"), .modifier)
+        XCTAssertEqual(MouseHoldPreferences.askTrigger(from: "blank"), .blank)
+    }
 }

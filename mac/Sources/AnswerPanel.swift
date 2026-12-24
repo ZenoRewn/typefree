@@ -16,6 +16,7 @@ final class AnswerPanel {
     private var mouseUpMonitor: Any?
     private var outsideClickMonitor: Any?
     private var appearanceObserver: NSObjectProtocol?
+    private var themeObserver: NSObjectProtocol?
     // 「点外面缩成小框」：小框静止 4s 后 1s 淡出；鼠标停留 150ms 回满；再离开重新倒计时
     private static let collapsedWidth: CGFloat = 320
     private var dismissTimer: Timer?
@@ -220,11 +221,14 @@ final class AnswerPanel {
         p.onEscape = { [weak self] in self?.hide() }
         panel = p
         self.hosting = hosting
-        // 深浅跟「设置 → 外观」走（与主窗口一致）；内容全是系统色 + 固定蓝，深色时自动成深色磨砂
+        // 深浅跟「设置 → 外观」走（与主窗口一致）；内容全是系统色 + 主题色，深色时自动成深色磨砂
         MainWindowAppearance.observeSystemChanges()
         appearanceObserver = NotificationCenter.default.addObserver(
             forName: MainWindowAppearance.didChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.applyAppearance() }
+        themeObserver = NotificationCenter.default.addObserver(
+            forName: AppTheme.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.model.objectWillChange.send() }
         applyAppearance()
     }
 
@@ -579,13 +583,14 @@ struct AnswerView: View {
     @State private var holdActive = false
     @State private var dragCancel = false
 
-    private let accent = Color(nsColor: VPTheme.automatic.accent)   // 与提问模式的蓝色光环同色
+    private var accent: Color { Color(nsColor: VPTheme.automatic.accent) }
     private let cancelRed = Color(red: 1.0, green: 0.31, blue: 0.27)
 
     var body: some View {
         Group {
             if model.collapsed { chip } else { full }
         }
+        .id(AppTheme.current.id)   // 换主题时整块重画
         // 在毛玻璃上再垫一层半透明底色：复杂背景下文字依然清晰（通知中心同款思路）
         .background(Color(nsColor: VPTheme.automatic.answerBackground).opacity(0.88))
         .contentShape(Rectangle())
@@ -759,7 +764,7 @@ struct TurnsView: View {
     @ObservedObject var model: AnswerModel
     /// 显示与离屏测高用同一个宽度，换行才一致
     let width: CGFloat
-    private let accent = Color(nsColor: VPTheme.automatic.accent)
+    private var accent: Color { Color(nsColor: VPTheme.automatic.accent) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {

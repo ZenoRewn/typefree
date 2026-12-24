@@ -1,7 +1,8 @@
 // Author: Zeno Ren
 import AppKit
 
-/// 主窗口侧栏：系统的 source list。选中样式、键盘上下键、VoiceOver 和半透明材质都由系统提供。
+/// 主窗口侧栏：系统的 source list。键盘上下键、VoiceOver 和半透明材质都由系统提供；
+/// 默认主题连选中样式也是系统的，其他主题只换图标和选中行的颜色。
 final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     typealias Page = SettingsWindowController.Page
 
@@ -16,6 +17,50 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private let footerHost = NSStackView()
     private var badges: [Page: Int] = [:]
     private var updating = false
+    private var systemHighlight = NSTableView.SelectionHighlightStyle.regular
+
+    /// 系统的选中底色不能指定颜色（新系统也不调用 drawSelection），主题有自己的颜色时在行底下垫一块
+    private final class RowView: NSTableRowView, ThemeRefreshable {
+        private let highlight = NSView()
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            highlight.wantsLayer = true
+            highlight.layer?.cornerCurve = .continuous
+            if #available(macOS 26.0, *) { highlight.layer?.cornerRadius = 8 } else { highlight.layer?.cornerRadius = 5 }
+            highlight.setAccessibilityElement(false)
+            addSubview(highlight)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override var isSelected: Bool { didSet { refreshTheme() } }
+        override var isEmphasized: Bool { didSet { refreshTheme() } }
+        override var interiorBackgroundStyle: NSView.BackgroundStyle {
+            AppTheme.current == .standard ? super.interiorBackgroundStyle : isSelected && isEmphasized ? .emphasized : .normal
+        }
+
+        override func layout() {
+            super.layout()
+            highlight.frame = bounds.insetBy(dx: 10, dy: 0)
+        }
+
+        func refreshTheme() {
+            highlight.isHidden = AppTheme.current == .standard || !isSelected
+            highlight.layer?.setAppearanceBackground(isEmphasized ? VPTheme.automatic.accentFill : .unemphasizedSelectedContentBackgroundColor)
+            for column in 0..<numberOfColumns { (view(atColumn: column) as? NSTableCellView)?.backgroundStyle = interiorBackgroundStyle }
+        }
+    }
+
+    /// nil 时图标用系统强调色，选中时由系统改成白色
+    private final class Cell: NSTableCellView, ThemeRefreshable {
+        override var backgroundStyle: NSView.BackgroundStyle { didSet { refreshTheme() } }
+
+        func refreshTheme() {
+            guard AppTheme.current != .standard else { imageView?.contentTintColor = nil; return }
+            imageView?.contentTintColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : VPTheme.automatic.accent
+        }
+    }
 
     override func loadView() {
         let column = NSTableColumn(identifier: .init("page"))
@@ -27,6 +72,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         table.dataSource = self
         table.delegate = self
         table.setAccessibilityLabel("页面")
+        systemHighlight = table.selectionHighlightStyle
+        refreshTheme()
 
         let scroll = NSScrollView()
         scroll.documentView = table
@@ -54,6 +101,11 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         view = root
     }
 
+    /// 主题有自己的颜色时关掉系统的选中底，由 RowView 来画
+    func refreshTheme() {
+        table.selectionHighlightStyle = AppTheme.current == .standard ? systemHighlight : .none
+    }
+
     func select(_ page: Page) {
         guard let row = Self.rows.firstIndex(of: page), row != table.selectedRow else { return }
         updating = true
@@ -77,9 +129,11 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { Self.rows[row] == nil ? 14 : 30 }
 
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { RowView() }
+
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let page = Self.rows[row] else { return nil }
-        let cell = NSTableCellView()
+        let cell = Cell()
         let icon = NSImageView(image: NSImage(systemSymbolName: page.symbolName, accessibilityDescription: nil) ?? NSImage())
         let title = NSTextField(labelWithString: page.title)
         title.lineBreakMode = .byTruncatingTail
@@ -94,6 +148,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         }
         cell.imageView = icon
         cell.textField = title
+        cell.refreshTheme()
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
             icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),

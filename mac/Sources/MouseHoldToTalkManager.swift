@@ -7,7 +7,7 @@ enum MouseHoldToTalkSettings {
     static let enabledKey = "mouse_hold_to_talk_enabled"
     /// 3.0 起默认开（新功能引导会演示；想关去「设置 → 探索」）
     static let defaultEnabled = true
-    /// 随时问 AI（长按空白处）的开关；和「鼠标长按说话」各管各的，任一开着监听器就工作
+    /// 随时问 AI 的开关；和「鼠标长按说话」各管各的，任一开着监听器就工作
     static let askEnabledKey = "mouse_hold_ask_enabled"
     static let askDefaultEnabled = true
     /// 按住多久算「长按」。普通点击通常 0.1～0.2 秒；再短会把慢点击误判成长按。
@@ -48,6 +48,15 @@ enum MouseHoldToTalkSettings {
     static var isAskEnabled: Bool {
         VoicePolishConfig.shared.bool(forKey: askEnabledKey, defaultValue: askDefaultEnabled)
     }
+
+    /// 问 AI 要先按住的键。录音快捷键就是 ⌘ 时换成 ⌥，否则按下去先开始口述了。
+    static var askModifier: (flag: NSEvent.ModifierFlags, symbol: String) {
+        [.command, .rightCommand].contains(RecordingHotkeyModifier.current) ? (.option, "⌥") : (.command, "⌘")
+    }
+    /// 界面和演示里显示的键；设成「按住空白处」时没有
+    static var askKeySymbol: String? {
+        MouseHoldPreferences.askTrigger() == .modifier ? askModifier.symbol : nil
+    }
 }
 
 /// 按住期间的「拖开取消」手势快照（AppKit 屏幕坐标，左下原点）
@@ -60,8 +69,9 @@ struct MouseHoldGesture {
 }
 
 /// 鼠标长按说话：在输入框上按住左键达到用户设定的时长后开始录音，松开即停；下拉锁定后松手继续。
+/// 先按住 ⌘ 再按住左键则是问 AI；一次长按归谁由 MouseHoldIntent 决定。
 /// 只旁观事件、不拦截、不吞事件——输入框里按下只是把光标放过去，松手什么也不触发，所以安全；
-/// 按在别处（按钮、列表、图片……）一律不触发。判定逻辑在 TextInputLocator，跨进程查询放后台队列。
+/// 按在能点的东西（按钮、列表、图片……）上一律不触发。位置判定在 TextInputLocator，跨进程查询放后台队列。
 final class MouseHoldToTalkManager {
     private struct LockedDrag {
         var capsuleCenter: NSPoint
@@ -78,9 +88,10 @@ final class MouseHoldToTalkManager {
         let startedAt: TimeInterval
         let activation: MouseHoldActivation
         let translationLanguage: OutputLanguage?
+        /// 按下时按住了问 AI 的修饰键
+        let askKeyHeld: Bool
         var translationGesture = MouseTranslationGesture()
         var isAskMode = false
-        /// 按在自家窗口（新功能引导的「试一试」输入框）上：只允许输入框长按说话，不触发问 AI
         var recording = false
         /// 已向目标 App 合成过「松开」：系统层面的按键状态已不可信，只认硬件层状态 / 真实松开事件
         var preempted = false
@@ -135,7 +146,7 @@ final class MouseHoldToTalkManager {
     var onLock: (() -> Void)?
     /// A per-recording request only; nil restores the existing default output mode.
     var onTranslationChanged: ((OutputLanguage?) -> Void)?
-    /// 长按在非输入框、又不是能点的东西上：开始「问 AI」录音（返回 false = 不开始）。nil = 不支持问 AI
+    /// 开始「问 AI」录音（返回 false = 不开始）。nil = 不支持问 AI
     var onStartAsk: (() -> Bool)?
     /// 自己 App 的窗口一律不触发，唯独新功能引导窗里的「试一试」输入框放行：返回引导窗的窗口编号
     var guideWindowNumber: (() -> Int?)?
@@ -254,8 +265,12 @@ final class MouseHoldToTalkManager {
             return
         }
         guard !isRecording() else { debugLog?("down ignored: already recording"); return }
-        // 带修饰键的点击（⌘点开新标签、⇧点选区）和双击的第二下都不碰，避免和系统手势打架
-        guard event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return }
+        // 带修饰键的点击（⌘点开新标签、⇧点选区）和双击的第二下都不碰，避免和系统手势打架；
+        // 唯一例外是问 AI 的那个键，而且只有按够时长才算
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let askKeyHeld = modifiers == MouseHoldToTalkSettings.askModifier.flag
+            && MouseHoldToTalkSettings.isAskEnabled && MouseHoldPreferences.askTrigger() == .modifier
+        guard modifiers.isEmpty || askKeyHeld else { return }
         guard event.clickCount <= 1 else { return }
         guard let cg = event.cgEvent else { debugLog?("down ignored: no cgEvent"); return }
 
@@ -285,6 +300,7 @@ final class MouseHoldToTalkManager {
             activation: MouseHoldActivation(delay: MouseHoldToTalkSettings.holdThreshold),
             translationLanguage: VoicePolishConfig.shared.bool(forKey: MouseHoldPreferences.translationEnabledKey, defaultValue: true)
                 ? MouseHoldPreferences.translationLanguage() : nil,
+            askKeyHeld: askKeyHeld,
             downLocation: downLocation,
             lockDistance: availableBelow.map { MouseHoldToTalkSettings.lockDistance(availableBelow: $0) }
                 ?? MouseHoldToTalkSettings.lockArmDistance
@@ -301,7 +317,7 @@ final class MouseHoldToTalkManager {
         decisionWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + current.activation.delay, execute: work)
 
-        if MouseHoldToTalkSettings.isEnabled, let bundleID = current.bundleID, WeChatInputRegion.bundleIDs.contains(bundleID) {
+        if MouseHoldToTalkSettings.isEnabled, !askKeyHeld, let bundleID = current.bundleID, WeChatInputRegion.bundleIDs.contains(bundleID) {
             scheduleWeChatPreempt(pressID: pressID, point: point, pid: pid, startedAt: ProcessInfo.processInfo.systemUptime)
         }
     }
@@ -625,22 +641,22 @@ final class MouseHoldToTalkManager {
 
     private func applyVerdict(_ verdict: TextInputVerdict, pressID: Int) {
         guard var current = press, current.id == pressID, !current.recording else { return }
-        var askMode = false
-        // 自家引导页的空白处也放行问 AI（Ray 9-15：看完演示想立刻在引导页上试一下）；输入框仍走长按说话
-        if case .askable = verdict, onStartAsk != nil, MouseHoldToTalkSettings.isAskEnabled {
-            askMode = true
-        } else if !verdict.isEditable || !MouseHoldToTalkSettings.isEnabled {
-            // 只开了「随时问 AI」没开「鼠标长按说话」：输入框上按住不录音
+        guard let intent = MouseHoldIntent.resolve(
+            place: place(of: verdict, press: current), modifierHeld: current.askKeyHeld,
+            dictateEnabled: MouseHoldToTalkSettings.isEnabled,
+            askEnabled: onStartAsk != nil && MouseHoldToTalkSettings.isAskEnabled,
+            trigger: MouseHoldPreferences.askTrigger()) else {
             press = nil
             return
         }
+        let askMode = intent == .ask
         // 判定期间可能已经松手（松手事件会把 press 清掉，这里是双保险）
         guard Self.canBegin(current) else {
             debugLog?("press #\(pressID) released during classify")
             press = nil
             return
         }
-        if case .editableNearby(_, let input) = verdict {
+        if !askMode, case .editableNearby(_, let input) = verdict {
             axQueue.async { [weak self] in
                 let error = AXUIElementSetAttributeValue(input, kAXFocusedAttribute as CFString, kCFBooleanTrue)
                 DispatchQueue.main.async {
@@ -668,6 +684,14 @@ final class MouseHoldToTalkManager {
         releaseButtonForApp(pressID: pressID, point: current.downPoint, reason: "hold started")
         onHoldStarted?(current.downLocation)
 
+    }
+
+    private func place(of verdict: TextInputVerdict, press: Press) -> MouseHoldIntent.Place {
+        // 微信的输入区按久了会启动它自己的语音输入，问 AI 不去抢
+        if press.askKeyHeld, verdict.isEditable, let id = press.bundleID, WeChatInputRegion.bundleIDs.contains(id) { return .other }
+        if verdict.isEditable { return .input }
+        if case .askable = verdict { return .blank }
+        return .other
     }
 
     private func abortPendingAsk() {

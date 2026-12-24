@@ -197,7 +197,7 @@ final class SupportChatView: NSView, NSTextViewDelegate {
 
         // 分段控件的数字会变：整个换掉
         filters.subviews.forEach { $0.removeFromSuperview() }
-        let seg = NSSegmentedControl(labels: ["全部 \(all.count)", "处理中 \(openCount)", "已结束 \(closedCount)"],
+        let seg = VPSegmentedControl(labels: ["全部 \(all.count)", "处理中 \(openCount)", "已结束 \(closedCount)"],
                                      trackingMode: .selectOne, target: self, action: #selector(filterChanged(_:)))
         seg.selectedSegment = filterIndex
         seg.setAccessibilityLabel("筛选工单")
@@ -314,7 +314,7 @@ final class SupportChatView: NSView, NSTextViewDelegate {
         let form = FormGroupBox()
 
         newCategory = .issue
-        let seg = NSSegmentedControl(labels: SupportTicket.Category.allCases.map(\.label), trackingMode: .selectOne,
+        let seg = VPSegmentedControl(labels: SupportTicket.Category.allCases.map(\.label), trackingMode: .selectOne,
                                      target: self, action: #selector(categoryChanged(_:)))
         seg.selectedSegment = 0
         seg.setAccessibilityLabel("类型")
@@ -658,7 +658,7 @@ final class SupportChatView: NSView, NSTextViewDelegate {
         bubble.layer?.cornerRadius = 14
         bubble.translatesAutoresizingMaskIntoConstraints = false
         if mine {
-            bubble.layer?.setAppearanceBackground(theme.accent)
+            bubble.layer?.setAppearanceBackground(theme.accentFill)
         } else {
             bubble.layer?.setAppearanceBackground(theme.card)
             bubble.layer?.borderWidth = 1
@@ -1008,7 +1008,7 @@ final class SupportChatView: NSView, NSTextViewDelegate {
         b.imagePosition = .imageLeading
         b.bezelStyle = .accessoryBarAction
         b.showsBorderOnlyWhileMouseInside = true
-        b.contentTintColor = .controlAccentColor
+        b.contentTintColor = theme.accent
         return b
     }
 

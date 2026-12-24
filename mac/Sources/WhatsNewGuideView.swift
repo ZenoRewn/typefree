@@ -89,7 +89,8 @@ final class WhatsNewGuideView: NSView, WKScriptMessageHandler, WKNavigationDeleg
     ///   - onlyThisFeature: 只走这一个功能的动作（探索页「看演示」），不串到别的功能
     func present(feature: WhatsNewGuide.Feature, finishTitle: String, onlyThisFeature: Bool = false) {
         finished = false
-        let cmd = "window.__guide && window.__guide.go(\(feature.rawValue), \(Self.jsString(finishTitle)), \(onlyThisFeature))"
+        let askKey = Self.jsString(MouseHoldToTalkSettings.askKeySymbol ?? "")
+        let cmd = "window.__guide && window.__guide.go(\(feature.rawValue), \(Self.jsString(finishTitle)), \(onlyThisFeature), \(askKey))"
         if loaded { webView.evaluateJavaScript(cmd) } else { pendingCommand = cmd }
     }
 

@@ -90,7 +90,7 @@ final class DailyActivityChart: NSView {
             let width = min(10, max(3, slot.width - 3))
             let bar = NSRect(x: slot.midX - width / 2, y: plotHeight - 1 - height, width: width, height: height)
             let dimmed = hoverIndex != nil && hoverIndex != index
-            NSColor.controlAccentColor.withAlphaComponent(dimmed ? 0.35 : 1).setFill()
+            VPTheme.automatic.accent.withAlphaComponent(dimmed ? 0.35 : 1).setFill()
             Self.bar(bar, radius: min(3, width / 2, height)).fill()
         }
 

@@ -15,12 +15,14 @@ enum OverlayStyle: String, CaseIterable {
     case colorful   // 彩色 Siri 旋转渐变
     case mono       // 墨黑胶囊 + 白色声波（与 iOS 键盘 / App 图标统一）
     case microsoft  // 用户指定的微软紫蓝配色
+    case theme      // 用「设置 → 主题」的强调色
 
     var title: String {
         switch self {
         case .colorful: return "彩色（Siri）"
         case .mono: return "墨黑 · 白波"
         case .microsoft: return "微软紫蓝"
+        case .theme: return "跟随主题"
         }
     }
 
@@ -32,7 +34,19 @@ enum OverlayStyle: String, CaseIterable {
         NSColor(srgbRed: 141 / 255.0, green: 200 / 255.0, blue: 232 / 255.0, alpha: 1),
     ]
 
+    /// 由深到浅三档。浮窗永远是深底，所以取主题深色版的强调色。
+    private static var themeColors: [NSColor] {
+        let dark = NSAppearance(named: .darkAqua)!
+        let fill = VPTheme.resolve(VPTheme.automatic.accentFill, in: dark)
+        let tint = VPTheme.resolve(VPTheme.automatic.accent, in: dark)
+        return [fill, tint, tint.blended(withFraction: 0.5, of: .white) ?? tint]
+    }
+
     var ringColors: [NSColor] {
+        if self == .theme {
+            let c = Self.themeColors
+            return [c[0], c[1], c[2], c[1], c[2], c[0]]
+        }
         if self == .microsoft {
             let c = Self.microsoftColors
             return [c[0], c[2], c[3], c[1], c[3], c[0]]
@@ -53,6 +67,9 @@ enum OverlayStyle: String, CaseIterable {
         if self == .microsoft {
             let c = Self.microsoftColors
             colors = [c[0], c[2], c[3], c[1]]
+        } else if self == .theme {
+            let c = Self.themeColors
+            colors = [c[1], c[2], c[1]]
         } else {
             colors = [NSColor(red: 1, green: 0.25, blue: 0.50, alpha: 1),
                       NSColor(red: 0.75, green: 0.20, blue: 0.90, alpha: 1),
@@ -208,7 +225,7 @@ class OverlayWindow {
             hideLearnedWindow()
         }
         // 样式/操作按钮设置变了 → 丢弃旧浮窗，下次按新设置重建。
-        if let cv = capsuleView, cv.style != OverlayStyle.current || cv.controlsMode != OverlayControlsMode.current {
+        if let cv = capsuleView, cv.style != OverlayStyle.current || cv.theme != AppTheme.current || cv.controlsMode != OverlayControlsMode.current {
             hide()
             window = nil
             capsuleView = nil
@@ -681,7 +698,7 @@ class SiriCapsuleView: NSView {
     // Colors
     private lazy var siriColors: [NSColor] = style.ringColors
 
-    private lazy var thinkColors: [NSColor] = style == .microsoft ? style.ringColors : [
+    private lazy var thinkColors: [NSColor] = [.microsoft, .theme].contains(style) ? style.ringColors : [
         NSColor(red: 0.40, green: 0.35, blue: 0.95, alpha: 1),
         NSColor(red: 0.55, green: 0.25, blue: 0.90, alpha: 1),
         NSColor(red: 0.70, green: 0.30, blue: 0.95, alpha: 1),
@@ -691,6 +708,7 @@ class SiriCapsuleView: NSView {
     ]
 
     let style: OverlayStyle
+    let theme = AppTheme.current
     let controlsMode: OverlayControlsMode
     var onCancelRecording: (() -> Void)?
     var onFinishRecording: (() -> Void)?
@@ -786,6 +804,7 @@ class SiriCapsuleView: NSView {
         progressFillLayer = CALayer()
         progressFillLayer.backgroundColor = (style == .mono
             ? NSColor(white: 1, alpha: 0.22)
+            : style == .theme ? thinkColors[0].withAlphaComponent(0.55)
             : NSColor(red: 0.50, green: 0.35, blue: 0.95, alpha: 0.55)).cgColor
         progressFillLayer.frame = CGRect(x: pillLeft, y: pillBottom, width: 0, height: pillH)
         progressFillLayer.cornerRadius = pillH / 2
