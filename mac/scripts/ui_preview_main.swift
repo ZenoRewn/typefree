@@ -207,6 +207,8 @@ struct UIPreview {
         // empty：没有任何配置和记录；narrow：窗口缩到最窄；expanded：展开所有折叠内容
         let variant = ProcessInfo.processInfo.environment["TYPCHO_PREVIEW_VARIANT"] ?? ""
         let width: CGFloat = variant == "narrow" ? 820 : 940
+        let switchTo = variant == "switch" ? ThemePalette.named(ProcessInfo.processInfo.environment["TYPCHO_PREVIEW_THEME"]) : nil
+        if switchTo != nil { AppTheme.select(.standard) }
         if variant != "empty" { seed(home: home) }
         let seededConfig = (try? JSONSerialization.jsonObject(with: Data(contentsOf: home.appendingPathComponent(".config/voicepolish/config.json")))) as? [String: Any]
         WhatsNewGuide.markSeen()
@@ -232,11 +234,13 @@ struct UIPreview {
                     for button in disclosures(in: content) where button.state == .off { button.performClick(nil) }
                     spin(0.5)
                 }
+                if let switchTo { AppTheme.select(switchTo); spin(0.5) }
                 if abs(window.frame.height - height) > 1 || abs(window.frame.width - width) > 1 {
                     fputs("窗口尺寸被布局锁住：\(name) 要 \(width)x\(height)，实际 \(window.frame.size)\n", stderr)
                     exit(1)
                 }
                 capture(window, to: "\(output)/\(name)-\(mode).png")
+                if switchTo != nil { AppTheme.select(.standard) }
             }
             if wanted.contains("menu") || wanted.contains("menu-\(mode)") { captureMenu(to: "\(output)/menu-\(mode).png") }
         }

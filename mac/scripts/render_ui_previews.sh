@@ -2,6 +2,9 @@
 # Author: Zeno Ren
 # 渲染主窗口各页和状态栏菜单的深浅色截图：scripts/render_ui_previews.sh 输出目录 [页名,页名-dark…]
 # TYPCHO_PREVIEW_VARIANT=empty / narrow / expanded 分别看空数据、最窄窗口、全部展开的样子。
+# TYPCHO_PREVIEW_THEME=graphite / mist / pine / clay 指定主题；再加 TYPCHO_PREVIEW_VARIANT=switch
+# 则先用默认主题打开页面、再当场切换，结果应当和直接指定主题一样。
+# UI_PREVIEW_REUSE=1 直接用 UI_PREVIEW_WORK 里上次编译好的程序，同时看几套主题时不用重编。
 # 菜单（menu）要点名才渲染：截图时会在屏幕上弹出不到一秒。
 # 在源码副本里换掉钥匙串和共享偏好设置，并使用临时主目录；不读真实数据、不联网、不录音。
 # SPARKLE_DIR 指向含 Sparkle.framework 的目录（任意一次 Xcode 构建的 Products 目录）。
@@ -12,7 +15,9 @@ PAGES="${2:-}"
 SPARKLE_DIR="${SPARKLE_DIR:-/tmp/VoicePolishDerived/Build/Products/Release}"
 WORK="${UI_PREVIEW_WORK:-$(mktemp -d "${TMPDIR:-/tmp}/typcho-ui.XXXXXX")}"
 APP="$WORK/TypchoUIPreview.app"
-mkdir -p "$OUT" "$WORK/src" "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$OUT"
+if [ -z "${UI_PREVIEW_REUSE:-}" ]; then
+mkdir -p "$WORK/src" "$APP/Contents/MacOS" "$APP/Contents/Resources"
 rm -rf "$WORK/src"/*
 
 cp "$ROOT_DIR"/VoicePolishCore/Sources/VoicePolishCore/*.swift "$WORK/src/"
@@ -56,15 +61,23 @@ xcrun swiftc -disable-sandbox -swift-version 5 -Onone -j 6 -parse-as-library -mo
     "$WORK"/src/*.swift -o "$APP/Contents/MacOS/TypchoUIPreview" 2> "$WORK/build.log" || {
         grep -E 'error:' "$WORK/build.log" | head -40 >&2; exit 1; }
 
+fi
+
+THEME="${TYPCHO_PREVIEW_THEME:-standard}"
+theme_args=(-AppTheme "$THEME")
+[ "${TYPCHO_PREVIEW_VARIANT:-}" = switch ] && theme_args=()   # 启动参数会盖住运行中的切换
+
 # 深浅色各开一个进程、各用一个临时主目录，同时渲染；偏好设置不随主目录隔离，外观用启动参数固定
 pids=()
 for mode in light dark; do
-    home="$WORK/home-$mode"
+    home="$WORK/home-$THEME-${TYPCHO_PREVIEW_VARIANT:-}-$mode"
     rm -rf "$home" && mkdir -p "$home"
-    env TYPCHO_PREVIEW_VARIANT="${TYPCHO_PREVIEW_VARIANT:-}" HOME="$home" CFFIXED_USER_HOME="$home" TYPCHO_PREVIEW_HOME="$home" PATH=/usr/bin:/bin \
-        "$APP/Contents/MacOS/TypchoUIPreview" "$OUT" "$PAGES" "$mode" -MainWindowAppearance "$mode" 2>"$WORK/run-$mode.log" &
+    env TYPCHO_PREVIEW_VARIANT="${TYPCHO_PREVIEW_VARIANT:-}" TYPCHO_PREVIEW_THEME="$THEME" HOME="$home" CFFIXED_USER_HOME="$home" TYPCHO_PREVIEW_HOME="$home" PATH=/usr/bin:/bin \
+        "$APP/Contents/MacOS/TypchoUIPreview" "$OUT" "$PAGES" "$mode" -MainWindowAppearance "$mode" ${theme_args[@]+"${theme_args[@]}"} 2>"$home.log" &
     pids+=($!)
+    # 当场切换要改偏好设置，两个进程共用一份，只能先后跑
+    if [ "${TYPCHO_PREVIEW_VARIANT:-}" = switch ]; then wait "$!" || true; fi
 done
 status=0
 for pid in "${pids[@]}"; do wait "$pid" || status=1; done
-[ "$status" = 0 ] || { tail -20 "$WORK"/run-*.log >&2; exit 1; }
+[ "$status" = 0 ] || { tail -20 "$WORK/home-$THEME-${TYPCHO_PREVIEW_VARIANT:-}-"*.log >&2; exit 1; }
