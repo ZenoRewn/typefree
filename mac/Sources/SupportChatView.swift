@@ -27,7 +27,7 @@ final class SupportChatView: NSView, NSTextViewDelegate {
     static let scrollerGutter: CGFloat = 18
     private var gutter: CGFloat { Self.scrollerGutter }
 
-    private let theme: VPTheme
+    private let theme = VPTheme.automatic
     private let context: Context
     private let service = SupportChatService.shared
     private var observer: NSObjectProtocol?
@@ -37,7 +37,7 @@ final class SupportChatView: NSView, NSTextViewDelegate {
     // 当前画面
     private var screen: NSView?
     private var listStack: NSStackView?
-    private var listEmpty: NSTextField?
+    private var listEmpty: NSView?
     private var filterHolder: NSView?
     private var newCategory: SupportTicket.Category = .issue
     private var detailTicketId: Int?
@@ -60,8 +60,7 @@ final class SupportChatView: NSView, NSTextViewDelegate {
     private var pendingImage: Data?             // 已转成 JPEG 的截图
     private var transcriptAttached = false      // 默认不带；用户点「附上最后的转录」才带
 
-    init(theme: VPTheme, context: Context) {
-        self.theme = theme
+    init(context: Context) {
         self.context = context
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -134,9 +133,7 @@ final class SupportChatView: NSView, NSTextViewDelegate {
     private func buildList() -> NSView {
         let root = NSView()
 
-        let header = makeHeader(eyebrow: "TYPCHO / 反馈", title: "反馈",
-                                sub: "遇到问题或有建议，提交一个工单。开发者的回复会出现在对应工单里。")
-        let newButton = VPButton(title: "提交工单", style: .primary, size: .regular, theme: theme,
+        let newButton = VPButton(title: "新建工单…", style: .primary,
                                  target: self, action: #selector(openNewForm))
         let filters = NSView()
         filters.translatesAutoresizingMaskIntoConstraints = false
@@ -152,32 +149,26 @@ final class SupportChatView: NSView, NSTextViewDelegate {
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 10
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        doc.addSubview(stack)
-        scroll.documentView = doc
+        stack.spacing = 0
         listStack = stack
+        let box = FormGroupBox()
+        box.translatesAutoresizingMaskIntoConstraints = false
+        Form.pin(stack, to: box)
+        doc.addSubview(box)
+        scroll.documentView = doc
 
-        let empty = NSTextField(wrappingLabelWithString: "")
-        empty.font = .systemFont(ofSize: 13)
-        empty.textColor = theme.text3
-        empty.alignment = .center
+        let empty = NSView()
         listEmpty = empty
 
-        for v in [header, newButton, filters, scroll, empty] as [NSView] {
+        for v in [newButton, filters, scroll, empty] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
         NSLayoutConstraint.activate([
-            header.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            header.topAnchor.constraint(equalTo: root.topAnchor),
-            header.trailingAnchor.constraint(lessThanOrEqualTo: newButton.leadingAnchor, constant: -16),
             newButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -gutter),
-            newButton.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -2),
-
+            newButton.centerYAnchor.constraint(equalTo: filters.centerYAnchor),
             filters.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            filters.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 18),
-            filters.heightAnchor.constraint(equalToConstant: 30),
+            filters.topAnchor.constraint(equalTo: root.topAnchor),
 
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -186,14 +177,14 @@ final class SupportChatView: NSView, NSTextViewDelegate {
             doc.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
             doc.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
             doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
-            stack.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -gutter),
-            stack.topAnchor.constraint(equalTo: doc.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -8),
+            box.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
+            box.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -gutter),
+            box.topAnchor.constraint(equalTo: doc.topAnchor),
+            box.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -8),
 
-            empty.centerXAnchor.constraint(equalTo: stack.centerXAnchor),
-            empty.topAnchor.constraint(equalTo: scroll.topAnchor, constant: 80),
-            empty.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
+            empty.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            empty.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -gutter),
+            empty.topAnchor.constraint(equalTo: scroll.topAnchor),
         ])
         return root
     }
@@ -206,19 +197,11 @@ final class SupportChatView: NSView, NSTextViewDelegate {
 
         // 分段控件的数字会变：整个换掉
         filters.subviews.forEach { $0.removeFromSuperview() }
-        let seg = VPSegmentedControl(labels: ["全部 \(all.count)", "处理中 \(openCount)", "已结束 \(closedCount)"],
-                                     trackBg: theme.cardAlt, trackBorder: theme.sep, selBg: theme.segSelBg,
-                                     selBorder: theme.sep, selText: theme.text, normalText: theme.text2,
-                                     target: self, action: #selector(filterChanged(_:)))
+        let seg = NSSegmentedControl(labels: ["全部 \(all.count)", "处理中 \(openCount)", "已结束 \(closedCount)"],
+                                     trackingMode: .selectOne, target: self, action: #selector(filterChanged(_:)))
         seg.selectedSegment = filterIndex
-        filters.addSubview(seg)
-        NSLayoutConstraint.activate([
-            seg.leadingAnchor.constraint(equalTo: filters.leadingAnchor),
-            seg.trailingAnchor.constraint(equalTo: filters.trailingAnchor),
-            seg.topAnchor.constraint(equalTo: filters.topAnchor),
-            seg.bottomAnchor.constraint(equalTo: filters.bottomAnchor),
-            seg.widthAnchor.constraint(equalToConstant: 300),
-        ])
+        seg.setAccessibilityLabel("筛选工单")
+        Form.pin(seg, to: filters)
 
         let shown: [SupportTicket]
         switch filterIndex {
@@ -227,25 +210,31 @@ final class SupportChatView: NSView, NSTextViewDelegate {
         default: shown = all
         }
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        for t in shown {
-            let card = makeTicketCard(t)
-            stack.addArrangedSubview(card)
-            card.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        for (index, t) in shown.enumerated() {
+            for view in (index > 0 ? [Form.separator()] : []) + [makeTicketCard(t)] {
+                stack.addArrangedSubview(view)
+                view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            }
         }
+        stack.superview?.isHidden = shown.isEmpty
         listEmpty?.isHidden = !shown.isEmpty
+        guard shown.isEmpty, let empty = listEmpty else { return }
+        let message: (title: String, detail: String)
         switch filterIndex {
-        case 1: listEmpty?.stringValue = "没有处理中的工单。"
-        case 2: listEmpty?.stringValue = "还没有已结束的工单。"
+        case 1: message = ("没有处理中的工单", "等待回复的工单会出现在这里。")
+        case 2: message = ("没有已结束的工单", "解决或关闭的工单会出现在这里。")
         default:
-            listEmpty?.stringValue = service.hasThread && all.isEmpty
-                ? "正在读取工单…"
-                : "还没有工单。遇到问题或有建议，点右上角「提交工单」。"
+            message = service.hasThread && all.isEmpty
+                ? ("正在读取工单…", "")
+                : ("还没有工单", "有问题或建议，新建工单告诉开发者。\n回复会出现在这里。")
         }
+        empty.subviews.forEach { $0.removeFromSuperview() }
+        Form.pin(Form.emptyState(symbol: "bubble.left.and.bubble.right", title: message.title, detail: message.detail), to: empty)
     }
 
-    @objc private func filterChanged(_ sender: VPSegmentedControl) {
+    @objc private func filterChanged(_ sender: NSSegmentedControl) {
         filterIndex = sender.selectedSegment
-        reloadList()
+        DispatchQueue.main.async { [weak self] in self?.reloadList() }
     }
 
     @objc private func openNewForm() { show(.new) }
@@ -255,7 +244,7 @@ final class SupportChatView: NSView, NSTextViewDelegate {
         let card = SupportClickableCard(theme: theme) { [weak self] in self?.show(.detail(t.id)) }
 
         let title = NSTextField(labelWithString: t.title)
-        title.font = .systemFont(ofSize: 14, weight: .semibold)
+        title.font = .systemFont(ofSize: 13, weight: .medium)
         title.textColor = theme.text
         title.lineBreakMode = .byTruncatingTail
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -320,23 +309,15 @@ final class SupportChatView: NSView, NSTextViewDelegate {
     private func buildNewForm() -> NSView {
         let root = NSView()
         let back = makeBackButton()
-        let header = makeHeader(eyebrow: nil, title: "提交工单",
-                                sub: "说清楚在哪个软件里、怎么操作时出的问题，处理起来最快。")
-
-        let form = NSView()
-        form.wantsLayer = true
-        form.layer?.cornerRadius = 20
-        form.layer?.borderWidth = 1
-        form.layer?.setAppearanceBorder(theme.sep)
-        form.layer?.setAppearanceBackground(theme.card)
+        let header = Form.vstack([Form.text("新建工单", style: .title2, weight: .semibold),
+                                  Form.note("写清楚在哪个软件里、怎么操作时出的问题，处理起来最快。")], spacing: 4)
+        let form = FormGroupBox()
 
         newCategory = .issue
-        let seg = VPSegmentedControl(labels: SupportTicket.Category.allCases.map(\.label),
-                                     trackBg: theme.cardAlt, trackBorder: theme.sep, selBg: theme.segSelBg,
-                                     selBorder: theme.sep, selText: theme.text, normalText: theme.text2,
+        let seg = NSSegmentedControl(labels: SupportTicket.Category.allCases.map(\.label), trackingMode: .selectOne,
                                      target: self, action: #selector(categoryChanged(_:)))
         seg.selectedSegment = 0
-        seg.widthAnchor.constraint(equalToConstant: 300).isActive = true
+        seg.setAccessibilityLabel("类型")
 
         let (inputWrap, _) = makeInput(placeholder: "比如：在微信里按住鼠标说话，胶囊出来了但松手后没有出字…")
         let attachButtons = makeAttachButtons()
@@ -346,7 +327,7 @@ final class SupportChatView: NSView, NSTextViewDelegate {
         sep.boxType = .separator
 
         let status = makeStatusLabel()
-        let submit = VPButton(title: "提交", style: .primary, size: .regular, theme: theme,
+        let submit = VPButton(title: "提交", style: .primary,
                               target: self, action: #selector(submitTicket))
         submitButton = submit
         let spacer = NSView()
@@ -359,7 +340,7 @@ final class SupportChatView: NSView, NSTextViewDelegate {
         let fields = NSStackView(views: [
             fieldLabel("类型"), seg,
             fieldLabel("描述"), inputWrap,
-            fieldLabel("附件（可选）"), attachButtons, attachments,
+            fieldLabel("附件（选填）"), attachButtons, attachments,
             sep, footer,
         ])
         fields.orientation = .vertical
@@ -370,8 +351,7 @@ final class SupportChatView: NSView, NSTextViewDelegate {
         fields.setCustomSpacing(18, after: inputWrap)
         fields.setCustomSpacing(16, after: attachments)
         fields.setCustomSpacing(14, after: sep)
-        fields.translatesAutoresizingMaskIntoConstraints = false
-        form.addSubview(fields)
+        Form.pin(fields, to: form)
 
         for v in [back, header, form] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
@@ -387,10 +367,6 @@ final class SupportChatView: NSView, NSTextViewDelegate {
             form.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -gutter),
             form.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 18),
             form.bottomAnchor.constraint(lessThanOrEqualTo: root.bottomAnchor),
-            fields.leadingAnchor.constraint(equalTo: form.leadingAnchor),
-            fields.trailingAnchor.constraint(equalTo: form.trailingAnchor),
-            fields.topAnchor.constraint(equalTo: form.topAnchor),
-            fields.bottomAnchor.constraint(equalTo: form.bottomAnchor),
             inputWrap.widthAnchor.constraint(equalTo: fields.widthAnchor, constant: -40),
             inputWrap.heightAnchor.constraint(equalToConstant: 150),
             attachments.widthAnchor.constraint(equalTo: fields.widthAnchor, constant: -40),
@@ -401,7 +377,7 @@ final class SupportChatView: NSView, NSTextViewDelegate {
         return root
     }
 
-    @objc private func categoryChanged(_ sender: VPSegmentedControl) {
+    @objc private func categoryChanged(_ sender: NSSegmentedControl) {
         let all = SupportTicket.Category.allCases
         newCategory = all[max(0, min(all.count - 1, sender.selectedSegment))]
     }
@@ -589,18 +565,13 @@ final class SupportChatView: NSView, NSTextViewDelegate {
     }
 
     private func makeComposer() -> NSView {
-        let card = NSView()
-        card.wantsLayer = true
-        card.layer?.cornerRadius = 20
-        card.layer?.borderWidth = 1
-        card.layer?.setAppearanceBorder(theme.sep)
-        card.layer?.setAppearanceBackground(theme.card)
+        let card = FormGroupBox()
 
         let attachments = makeAttachmentRow()
         let (inputWrap, _) = makeInput(placeholder: "补充说明，或回复开发者…")
         let buttons = makeAttachButtons()
         let status = makeStatusLabel()
-        let send = VPButton(title: "发送", style: .primary, size: .regular, theme: theme,
+        let send = VPButton(title: "发送", style: .primary,
                             target: self, action: #selector(sendReply))
         send.setContentHuggingPriority(.required, for: .horizontal)
         submitButton = send
@@ -615,13 +586,8 @@ final class SupportChatView: NSView, NSTextViewDelegate {
         form.alignment = .leading
         form.spacing = 10
         form.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
-        form.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(form)
+        Form.pin(form, to: card)
         NSLayoutConstraint.activate([
-            form.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            form.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            form.topAnchor.constraint(equalTo: card.topAnchor),
-            form.bottomAnchor.constraint(equalTo: card.bottomAnchor),
             attachments.widthAnchor.constraint(equalTo: form.widthAnchor, constant: -32),
             inputWrap.widthAnchor.constraint(equalTo: form.widthAnchor, constant: -32),
             inputWrap.heightAnchor.constraint(equalToConstant: 64),
@@ -631,13 +597,10 @@ final class SupportChatView: NSView, NSTextViewDelegate {
     }
 
     private func makeClosedBar() -> NSView {
-        let bar = NSView()
-        bar.wantsLayer = true
-        bar.layer?.cornerRadius = 20
-        bar.layer?.setAppearanceBackground(theme.cardAlt)
+        let bar = FormGroupBox()
         let text = label("这个工单已结束，不能再回复。还有问题可以提交新工单。", size: 13, color: theme.text2)
         text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let button = VPButton(title: "提交新工单", style: .secondary, size: .regular, theme: theme,
+        let button = VPButton(title: "新建工单…", style: .secondary,
                               target: self, action: #selector(openNewForm))
         button.setContentHuggingPriority(.required, for: .horizontal)
         let spacer = NSView()
@@ -647,14 +610,7 @@ final class SupportChatView: NSView, NSTextViewDelegate {
         row.alignment = .centerY
         row.spacing = 12
         row.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 12)
-        row.translatesAutoresizingMaskIntoConstraints = false
-        bar.addSubview(row)
-        NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
-            row.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
-            row.topAnchor.constraint(equalTo: bar.topAnchor),
-            row.bottomAnchor.constraint(equalTo: bar.bottomAnchor),
-        ])
+        Form.pin(row, to: bar)
         return bar
     }
 
@@ -718,7 +674,7 @@ final class SupportChatView: NSView, NSTextViewDelegate {
 
         if !m.text.isEmpty {
             let t = NSTextField(wrappingLabelWithString: m.text)
-            t.font = .systemFont(ofSize: 13.5)
+            t.font = .systemFont(ofSize: 13)
             t.textColor = mine ? theme.onAccent : theme.text
             t.isSelectable = true
             t.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -856,9 +812,9 @@ final class SupportChatView: NSView, NSTextViewDelegate {
 
     /// 「添加截图」「附上最后的转录」+ 提示；详情页会在后面再塞状态和发送按钮
     private func makeAttachButtons() -> NSStackView {
-        let addImage = VPButton(title: "添加截图", style: .secondary, size: .small, theme: theme,
+        let addImage = VPButton(title: "添加截图", style: .secondary, size: .small,
                                 target: self, action: #selector(chooseImage))
-        let transcript = VPButton(title: "附上最后的转录", style: .secondary, size: .small, theme: theme,
+        let transcript = VPButton(title: "附上最后的转录", style: .secondary, size: .small,
                                   target: self, action: #selector(attachTranscript))
         transcript.toolTip = "把最近一次识别的文字和录音一起发给开发者，方便查识别问题"
         attachTranscriptButton = transcript
@@ -1046,68 +1002,27 @@ final class SupportChatView: NSView, NSTextViewDelegate {
 
     // MARK: - 通用零件
 
-    private func makeHeader(eyebrow: String?, title: String, sub: String) -> NSView {
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 4
-        if let eyebrow {
-            let e = label(eyebrow, size: 10.5, weight: .semibold, color: theme.accent)
-            stack.addArrangedSubview(e)
-            stack.setCustomSpacing(8, after: e)
-        }
-        let t = label(title, size: 30, weight: .semibold, color: theme.text)
-        stack.addArrangedSubview(t)
-        stack.setCustomSpacing(8, after: t)
-        let s = label(sub, size: 13, color: theme.text2)
-        s.maximumNumberOfLines = 0
-        stack.addArrangedSubview(s)
-        return stack
-    }
-
     private func makeBackButton() -> NSButton {
-        let b = NSButton(title: "", target: self, action: #selector(backToList))
-        b.isBordered = false
-        b.bezelStyle = .regularSquare
-        b.attributedTitle = NSAttributedString(string: "‹ 全部工单", attributes: [
-            .font: NSFont.systemFont(ofSize: 13), .foregroundColor: theme.text3,
-        ])
+        let b = NSButton(title: "全部工单", target: self, action: #selector(backToList))
+        b.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: nil)
+        b.imagePosition = .imageLeading
+        b.bezelStyle = .accessoryBarAction
+        b.showsBorderOnlyWhileMouseInside = true
+        b.contentTintColor = .controlAccentColor
         return b
     }
 
+    /// 状态用图标加文字，不只靠颜色。
     private func makeStatusPill(_ status: SupportTicket.Status) -> NSView {
-        let color = status == .open ? theme.ok : theme.text3
-        let pill = NSView()
-        pill.wantsLayer = true
-        pill.layer?.cornerRadius = 6
-        pill.layer?.setAppearanceBackground(status == .open ? theme.ok.withAlphaComponent(0.12) : theme.cardAlt)
-        let dot = NSView()
-        dot.wantsLayer = true
-        dot.layer?.cornerRadius = 3
-        dot.layer?.setAppearanceBackground(color)
-        let text = label(status == .open ? "处理中" : "已结束", size: 11.5, weight: .semibold, color: color)
-        for v in [dot, text] as [NSView] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            pill.addSubview(v)
-        }
-        NSLayoutConstraint.activate([
-            dot.widthAnchor.constraint(equalToConstant: 6),
-            dot.heightAnchor.constraint(equalToConstant: 6),
-            dot.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 8),
-            dot.centerYAnchor.constraint(equalTo: pill.centerYAnchor),
-            text.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 5),
-            text.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -8),
-            text.topAnchor.constraint(equalTo: pill.topAnchor, constant: 2),
-            text.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -2),
-        ])
-        pill.setContentHuggingPriority(.required, for: .horizontal)
-        pill.setContentCompressionResistancePriority(.required, for: .horizontal)
-        return pill
+        let isOpen = status == .open
+        let row = Form.hstack([Form.symbol(isOpen ? "circle.dashed" : "checkmark.circle.fill", color: isOpen ? theme.accent : theme.text2),
+                               label(isOpen ? "处理中" : "已结束", size: 11, color: theme.text2)], spacing: 4)
+        row.setHuggingPriority(.required, for: .horizontal)
+        row.setContentCompressionResistancePriority(.required, for: .horizontal)
+        return row
     }
 
-    private func fieldLabel(_ text: String) -> NSTextField {
-        label(text, size: 12.5, weight: .semibold, color: theme.text2)
-    }
+    private func fieldLabel(_ text: String) -> NSTextField { Form.text(text, weight: .semibold) }
 
     private func label(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor) -> NSTextField {
         let l = NSTextField(labelWithString: text)
@@ -1153,23 +1068,18 @@ final class SupportChatView: NSView, NSTextViewDelegate {
 
 // MARK: - 小件
 
-/// 整张可点的卡片（工单列表）：悬停变浅灰
+/// 工单列表里能点的一行：悬停变灰，也能用键盘选中后按空格打开。
 final class SupportClickableCard: NSView {
     private let onClick: () -> Void
-    private let normal: NSColor
     private let hover: NSColor
 
     init(theme: VPTheme, onClick: @escaping () -> Void) {
         self.onClick = onClick
-        normal = theme.card
         hover = theme.cardAlt
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
-        layer?.cornerRadius = 20
-        layer?.borderWidth = 1
-        layer?.setAppearanceBorder(theme.sep)
-        layer?.setAppearanceBackground(normal)
+        focusRingType = .exterior
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -1179,12 +1089,18 @@ final class SupportClickableCard: NSView {
         addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil))
     }
     override func mouseEntered(with event: NSEvent) { layer?.setAppearanceBackground(hover) }
-    override func mouseExited(with event: NSEvent) { layer?.setAppearanceBackground(normal) }
+    override func mouseExited(with event: NSEvent) { layer?.setAppearanceBackground(.clear) }
     override func mouseUp(with event: NSEvent) {
         if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick() }
     }
     override func mouseDown(with event: NSEvent) {}
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+
+    override var acceptsFirstResponder: Bool { NSApp.isFullKeyboardAccessEnabled }
+    override var focusRingMaskBounds: NSRect { bounds }
+    override func drawFocusRingMask() { bounds.fill() }
+    override func keyDown(with event: NSEvent) {
+        if event.charactersIgnoringModifiers == " " { onClick() } else { super.keyDown(with: event) }
+    }
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }

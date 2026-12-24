@@ -37,6 +37,9 @@ final class MicrophoneManager {
     /// 当前实际生效的选择：选中的设备不在时是 `systemDefaultUID`
     var selectedUID: String { selection.effectiveUID(available: devices.map(\.uid)) }
 
+    /// 用户选的设备，不管现在在不在
+    var preferredUID: String { selection.preferredUID }
+
     private init() {
         selection = MicrophoneSelection(savedUID: config.loadConfig()[configKey] as? String)
         devices = enumerateInputDevices()

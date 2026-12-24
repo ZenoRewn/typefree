@@ -109,6 +109,7 @@ private final class TypefreeUpdateDialogController: NSWindowController, NSWindow
         window.hidesOnDeactivate = false
         window.level = .floating
         window.backgroundColor = .white
+        window.appearance = NSAppearance(named: .aqua)   // 这个窗口的颜色按浅色写死
         window.isMovableByWindowBackground = true
         window.contentView = TypefreeUpdateDialogController.makeContent(model: model)
         [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].forEach {
@@ -969,6 +970,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         VoicePolishConfig.shared.bool(forKey: "streaming_asr_enabled", defaultValue: true)
     }
     private var lastDeliveredText: String?
+    var canCorrectLastResult: Bool { lastDeliveredText?.isEmpty == false }
+    var recordingActivity: StatusMenuModel.Activity { isRecording ? .recording : isProcessing ? .processing : .idle }
     /// 最近一次录音时前台的软件名（给反馈页当线索）
     private var lastRecordingTargetApp: String?
     private var supportPollTimer: Timer?
@@ -1083,9 +1086,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         // 之后完全尊重用户在设置开关 / 系统设置里的后续选择，不再自作主张。
         LaunchAtLogin.applyDefaultIfFirstLaunch()
 
-        // 锁定浅色外观：仅做了「系统原生灰」浅色主题，夜间模式暂未打磨，
-        // 强制全 App 用 aqua（自定义主题 + 原生控件都跟随），避免系统切暗色后样式糟糕。
-        NSApp.appearance = NSAppearance(named: .aqua)
+        // 菜单、对话框和窗口都跟随「设置 → 外观」；默认跟随系统
+        MainWindowAppearance.applyToApp()
+        NotificationCenter.default.addObserver(forName: MainWindowAppearance.didChangeNotification, object: nil, queue: .main) { _ in
+            MainWindowAppearance.applyToApp()
+        }
 
         // 补一个标准主菜单：没有它，Cmd+C/V/X/A 等编辑快捷键无法分发到输入框
         // （之前只能靠右键菜单粘贴）。
@@ -1755,37 +1760,56 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7, execute: work)
     }
 
-    /// 建立标准主菜单（App 菜单 + 编辑菜单）。
-    /// 关键作用：编辑菜单里「剪切/拷贝/粘贴/全选/撤销」带标准快捷键，
-    /// macOS 正是靠这些菜单项把 Cmd+X/C/V/A/Z 分发给当前输入框。
-    /// 之前 App 没有主菜单，所以这些快捷键全失效，只能右键粘贴。
+    /// 标准主菜单。编辑菜单里「剪切/拷贝/粘贴/全选/撤销」的快捷键靠它分发给输入框；
+    /// 其余是 Mac 应用通用的快捷键：⌘, 设置、⌘1…⌘8 切换页面、⌘W 关闭、⌘M 最小化。
     private func setupMainMenu() {
         let mainMenu = NSMenu()
-
-        // App 菜单（隐藏 / 退出）
-        let appItem = NSMenuItem()
-        mainMenu.addItem(appItem)
-        let appMenu = NSMenu()
-        appItem.submenu = appMenu
-        appMenu.addItem(withTitle: "隐藏 Typcho", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "退出 Typcho", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-
-        // 编辑菜单（让 Cmd+X/C/V/A/Z 生效）
-        let editItem = NSMenuItem()
-        mainMenu.addItem(editItem)
-        let editMenu = NSMenu(title: "编辑")
-        editItem.submenu = editMenu
-        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
-        let redo = editMenu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
-        redo.keyEquivalentModifierMask = [.command, .shift]
-        editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-
+        func add(_ title: String, _ build: (NSMenu) -> Void) {
+            let menu = NSMenu(title: title)
+            build(menu)
+            mainMenu.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = menu
+        }
+        add("Typcho") { menu in
+            let about = menu.addItem(withTitle: "关于 Typcho", action: #selector(showPage(_:)), keyEquivalent: "")
+            about.representedObject = SettingsWindowController.Page.about
+            menu.addItem(.separator())
+            let settings = menu.addItem(withTitle: "设置…", action: #selector(showPage(_:)), keyEquivalent: ",")
+            settings.representedObject = SettingsWindowController.Page.settings
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "隐藏 Typcho", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+            menu.addItem(withTitle: "隐藏其他", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+                .keyEquivalentModifierMask = [.command, .option]
+            menu.addItem(withTitle: "全部显示", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "退出 Typcho", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        }
+        add("编辑") { menu in
+            menu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+            menu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+                .keyEquivalentModifierMask = [.command, .shift]
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+            menu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+            menu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+            menu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        }
+        add("显示") { menu in
+            for (index, page) in SidebarViewController.pages.enumerated() {
+                menu.addItem(withTitle: page.title, action: #selector(showPage(_:)), keyEquivalent: "\(index + 1)").representedObject = page
+            }
+        }
+        add("窗口") { menu in
+            menu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+            menu.addItem(withTitle: "缩放", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+            menu.addItem(withTitle: "关闭", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+            NSApp.windowsMenu = menu
+        }
         NSApp.mainMenu = mainMenu
+    }
+
+    @objc private func showPage(_ sender: NSMenuItem) {
+        guard let page = sender.representedObject as? SettingsWindowController.Page else { return }
+        SettingsWindowController.show(delegate: self, initialPage: page)
     }
 
     private func requestMicrophonePermissionIfUndetermined() {
@@ -2351,7 +2375,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SettingsWindowDelegate, SPUU
                     AutoLearnScheduler.shared.noteRecordDelivered()
                     if let warning = polishWarning {
                         let location = result == .pastePosted ? "文字已输出" : "文字已复制，请手动粘贴"
-                        let operation = self.recordingTranslationLanguage == nil ? "未润色" : "翻译未完成，保留原文"
+                        let operation = self.recordingTranslationLanguage == nil ? "文字未整理" : "翻译未完成，保留原文"
                         self.scheduleOutputHint("\(location)（\(operation)：\(warning)）", sessionID: sessionID)
                     } else if let hint = languageHint, result == .pastePosted {
                         self.scheduleOutputHint(hint, sessionID: sessionID)
@@ -2473,6 +2497,7 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
         win.isReleasedWhenClosed = false
         win.delegate = self
         win.backgroundColor = Palette.bg
+        win.appearance = NSAppearance(named: .aqua)   // 引导页的颜色按浅色写死
 
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 440, height: 500))
         root.wantsLayer = true

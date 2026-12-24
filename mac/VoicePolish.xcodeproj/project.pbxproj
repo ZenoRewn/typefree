@@ -7,6 +7,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AF2026122400000000000121 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AF2026122400000000000021 /* Assets.xcassets */; };
+		AF2026122400000000000113 /* GestureIllustration.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF2026122400000000000013 /* GestureIllustration.swift */; };
+		AF2026122400000000000112 /* SidebarViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF2026122400000000000012 /* SidebarViewController.swift */; };
+		AF2026122400000000000111 /* NativeForm.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF2026122400000000000011 /* NativeForm.swift */; };
 		A20260920000000000000001 /* TypchoMark.png in Resources */ = {isa = PBXBuildFile; fileRef = A20260920000000000000002 /* TypchoMark.png */; };
 		AF2026091000000000000001 /* AppAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF2026091000000000000002 /* AppAppearance.swift */; };
 		0693E913A8E894340C94D06C /* OverlayWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7DD16C68DC13BE74C432E5BC /* OverlayWindow.swift */; };
@@ -26,7 +30,7 @@
 		AA22BB33CC44DD55EE660003 /* statusbar-icon.png in Resources */ = {isa = PBXBuildFile; fileRef = AA22BB33CC44DD55EE660001 /* statusbar-icon.png */; };
 		AF2026091500000000000001 /* WhatsNewGuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF2026091500000000000002 /* WhatsNewGuideView.swift */; };
 		AF2026091600000000000001 /* SupportChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF2026091600000000000002 /* SupportChatView.swift */; };
-		AF2026091700000000000001 /* RhythmStripView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF2026091700000000000002 /* RhythmStripView.swift */; };
+		AF2026091700000000000001 /* DailyActivityChart.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF2026091700000000000002 /* DailyActivityChart.swift */; };
 		AF2026091500000000000003 /* WhatsNewGuide.html in Resources */ = {isa = PBXBuildFile; fileRef = AF2026091500000000000004 /* WhatsNewGuide.html */; };
 		AA22BB33CC44DD55EE660004 /* statusbar-icon@2x.png in Resources */ = {isa = PBXBuildFile; fileRef = AA22BB33CC44DD55EE660002 /* statusbar-icon@2x.png */; };
 		B4D3C2A1E5F60718293A4B5C /* VoicePolishCore in Frameworks */ = {isa = PBXBuildFile; productRef = B4D3C2A1E5F60718293A4B5E /* VoicePolishCore */; };
@@ -37,6 +41,10 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		AF2026122400000000000021 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		AF2026122400000000000013 /* GestureIllustration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GestureIllustration.swift; sourceTree = "<group>"; };
+		AF2026122400000000000012 /* SidebarViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarViewController.swift; sourceTree = "<group>"; };
+		AF2026122400000000000011 /* NativeForm.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeForm.swift; sourceTree = "<group>"; };
 		A20260920000000000000002 /* TypchoMark.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = TypchoMark.png; sourceTree = "<group>"; };
 		AF2026091000000000000002 /* AppAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppAppearance.swift; sourceTree = "<group>"; };
 		092D93934C4E338C9A3010FD /* main.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
@@ -51,7 +59,7 @@
 		AA22BB33CC44DD55EE660001 /* statusbar-icon.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "statusbar-icon.png"; sourceTree = "<group>"; };
 		AF2026091500000000000002 /* WhatsNewGuideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhatsNewGuideView.swift; sourceTree = "<group>"; };
 		AF2026091600000000000002 /* SupportChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupportChatView.swift; sourceTree = "<group>"; };
-		AF2026091700000000000002 /* RhythmStripView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RhythmStripView.swift; sourceTree = "<group>"; };
+		AF2026091700000000000002 /* DailyActivityChart.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DailyActivityChart.swift; sourceTree = "<group>"; };
 		AF2026091500000000000004 /* WhatsNewGuide.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = WhatsNewGuide.html; sourceTree = "<group>"; };
 		AA22BB33CC44DD55EE660002 /* statusbar-icon@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "statusbar-icon@2x.png"; sourceTree = "<group>"; };
 		AE7E5072C704593A814A88FB /* AudioRecorder.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AudioRecorder.swift; sourceTree = "<group>"; };
@@ -108,6 +116,7 @@
 		64761D45238C477BA949DD31 /* Resources */ = {
 			isa = PBXGroup;
 			children = (
+				AF2026122400000000000021 /* Assets.xcassets */,
 				A5922D80A19B41505CCB0F0F /* Typcho.icns */,
 				A20260920000000000000002 /* TypchoMark.png */,
 				AF2026091500000000000004 /* WhatsNewGuide.html */,
@@ -126,6 +135,9 @@
 		AF177EAF6FE4CE64620733E6 /* Sources */ = {
 			isa = PBXGroup;
 			children = (
+				AF2026122400000000000013 /* GestureIllustration.swift */,
+				AF2026122400000000000012 /* SidebarViewController.swift */,
+				AF2026122400000000000011 /* NativeForm.swift */,
 				092D93934C4E338C9A3010FD /* main.swift */,
 				94DBE5DD4FC3B467E0FBD0F5 /* AppDelegate.swift */,
 				AE7E5072C704593A814A88FB /* AudioRecorder.swift */,
@@ -140,7 +152,7 @@
 				AF2026091000000000000002 /* AppAppearance.swift */,
 				AF2026091500000000000002 /* WhatsNewGuideView.swift */,
 				AF2026091600000000000002 /* SupportChatView.swift */,
-				AF2026091700000000000002 /* RhythmStripView.swift */,
+				AF2026091700000000000002 /* DailyActivityChart.swift */,
 				502CD7DBBAD698B6BCA49515 /* TextDelivery.swift */,
 				D4E5F60718293041526C7D8E /* HotWordsAutoLearner.swift */,
 				B0207B3F20260703526C7D02 /* AutoLearnScheduler.swift */,
@@ -217,6 +229,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AF2026122400000000000121 /* Assets.xcassets in Resources */,
 				59C90834A57651C5046CEE66 /* Typcho.icns in Resources */,
 				A20260920000000000000001 /* TypchoMark.png in Resources */,
 				AA22BB33CC44DD55EE660003 /* statusbar-icon.png in Resources */,
@@ -232,6 +245,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AF2026122400000000000113 /* GestureIllustration.swift in Sources */,
+				AF2026122400000000000112 /* SidebarViewController.swift in Sources */,
+				AF2026122400000000000111 /* NativeForm.swift in Sources */,
 				72623A4DCA036BC4FF8F55B9 /* main.swift in Sources */,
 				529BFDD97BE1DD8CFF292F1F /* AppDelegate.swift in Sources */,
 				72D5554CA515907A9916E5D8 /* AudioRecorder.swift in Sources */,
@@ -246,7 +262,7 @@
 				AF2026091000000000000001 /* AppAppearance.swift in Sources */,
 				AF2026091500000000000001 /* WhatsNewGuideView.swift in Sources */,
 				AF2026091600000000000001 /* SupportChatView.swift in Sources */,
-				AF2026091700000000000001 /* RhythmStripView.swift in Sources */,
+				AF2026091700000000000001 /* DailyActivityChart.swift in Sources */,
 				35BD140E249225353E2DD47E /* TextDelivery.swift in Sources */,
 				C3D4E5F607182930415B6C7D /* HotWordsAutoLearner.swift in Sources */,
 				A0107A2E20260703415B6C01 /* AutoLearnScheduler.swift in Sources */,

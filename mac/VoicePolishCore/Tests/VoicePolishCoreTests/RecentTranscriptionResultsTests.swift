@@ -36,6 +36,10 @@ final class RecentTranscriptionResultsTests: XCTestCase {
         XCTAssertEqual(results.map(\.original), ["嗯，整理前", nil])
     }
 
+    func testResultRemembersWhereItWasDictated() {
+        XCTAssertEqual(RecentTranscriptionResults.select(from: [entry("one")], retention: .forever)[0].app, "Test")
+    }
+
     func testNoHistorySettingAndExpiredHistoryProduceNoResults() {
         let logs = [entry("one")]
         XCTAssertTrue(RecentTranscriptionResults.select(from: logs, retention: .off).isEmpty)

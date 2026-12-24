@@ -8,6 +8,8 @@ public enum RecentTranscriptionResults {
         public let text: String
         /// 识别原文；和输出一样时为 nil。
         public let original: String?
+        /// 当时正在使用的 App。
+        public let app: String
         public var preview: String {
             let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             return String(line.prefix(48)) + (line.count > 48 ? "…" : "")
@@ -24,7 +26,8 @@ public enum RecentTranscriptionResults {
                   !entry.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
             let original = entry.asr.trimmingCharacters(in: .whitespacesAndNewlines)
             result.append(Item(id: entry.id ?? "\(entry.time)-\(result.count)", time: entry.time, text: entry.output,
-                               original: original == entry.output.trimmingCharacters(in: .whitespacesAndNewlines) ? nil : original))
+                               original: original == entry.output.trimmingCharacters(in: .whitespacesAndNewlines) ? nil : original,
+                               app: entry.app))
             if result.count == 5 { break }
         }
         return result

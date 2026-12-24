@@ -7,7 +7,7 @@ public struct ASRRoutingEvent: Codable, Equatable {
     public var message: String {
         let name = AzureASRKind(rawValue: model)?.displayName ?? model
         switch reason {
-        case "unsupported_transcript_mode": return "MAI 已改用逐字识别，口头语由语音优化整理"
+        case "unsupported_transcript_mode": return "MAI 已改用逐字识别，口头语由文字整理清理"
         case "cooldown": return "主识别暂不可用，正在使用备用 \(name)"
         default: return "正在使用备用 \(name)（\(reason)）"
         }

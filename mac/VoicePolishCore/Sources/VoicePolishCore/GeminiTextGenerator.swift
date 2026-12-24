@@ -80,7 +80,7 @@ enum GeminiServiceError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .missingKey: return "请在「模型 → 语音优化」填写 Gemini API Key"
+        case .missingKey: return "请在「模型 → 文字整理」填写 Gemini API Key"
         case .contentFiltered: return "Gemini 的内容过滤阻止了本次请求"
         case .incomplete: return "Gemini 的输出不完整，已放弃这次结果"
         case .invalidResponse: return "Gemini 返回了无法解析的结果"

@@ -79,107 +79,6 @@ enum ReleaseNotesRenderer {
     }
 }
 
-/// 自绘分段控件：统一圆角轨道 + 选中「浅底圆角药丸」，匹配设计稿的软填充观感。
-/// 原生 NSSegmentedControl 会带系统竖线分隔、白底未选段、抬起式药丸，与设计稿不一致，故自绘。
-/// 对外暴露与 NSSegmentedControl 一致的 `selectedSegment` 读写 + target/action。
-final class VPSegmentedControl: NSView {
-    private var containers: [NSView] = []
-    private var itemLabels: [NSTextField] = []
-    private let selBg: NSColor
-    private let selBorder: NSColor
-    private let selText: NSColor
-    private let normalText: NSColor
-
-    weak var target: AnyObject?
-    var action: Selector?
-
-    var selectedSegment: Int = 0 {
-        didSet { restyle() }
-    }
-
-    init(labels: [String], trackBg: NSColor, trackBorder: NSColor,
-         selBg: NSColor, selBorder: NSColor, selText: NSColor, normalText: NSColor,
-         target: AnyObject?, action: Selector?) {
-        self.selBg = selBg
-        self.selBorder = selBorder
-        self.selText = selText
-        self.normalText = normalText
-        self.target = target
-        self.action = action
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        wantsLayer = true
-        layer?.cornerRadius = 8
-        layer?.setAppearanceBackground(trackBg)
-        layer?.borderWidth = 1
-        layer?.setAppearanceBorder(trackBorder)
-
-        let stack = NSStackView()
-        stack.orientation = .horizontal
-        stack.spacing = 2
-        stack.distribution = .fillEqually   // 三个选项等宽平铺，撑满整个控件宽度
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
-        ])
-
-        for text in labels {
-            let c = NSView()
-            c.wantsLayer = true
-            c.layer?.cornerRadius = 6
-            c.translatesAutoresizingMaskIntoConstraints = false
-            let l = NSTextField(labelWithString: text)
-            l.font = .systemFont(ofSize: 12.5)
-            l.alignment = .center
-            l.translatesAutoresizingMaskIntoConstraints = false
-            c.addSubview(l)
-            NSLayoutConstraint.activate([
-                l.leadingAnchor.constraint(equalTo: c.leadingAnchor, constant: 12),
-                l.trailingAnchor.constraint(equalTo: c.trailingAnchor, constant: -12),
-                l.topAnchor.constraint(equalTo: c.topAnchor, constant: 6),
-                l.bottomAnchor.constraint(equalTo: c.bottomAnchor, constant: -6),
-            ])
-            containers.append(c)
-            itemLabels.append(l)
-            stack.addArrangedSubview(c)
-        }
-        restyle()
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    private func restyle() {
-        for (i, c) in containers.enumerated() {
-            let on = (i == selectedSegment)
-            c.layer?.setAppearanceBackground((on ? selBg : NSColor.clear))
-            c.layer?.borderWidth = on ? 1 : 0
-            c.layer?.setAppearanceBorder((on ? selBorder : NSColor.clear))
-            // 选中药丸加极淡阴影，模拟系统设置里「浮起」的白药丸
-            c.layer?.setAppearanceShadow(NSColor.black)
-            c.layer?.shadowOpacity = on ? 0.12 : 0
-            c.layer?.shadowRadius = 1.5
-            c.layer?.shadowOffset = CGSize(width: 0, height: -0.5)
-            itemLabels[i].textColor = on ? selText : normalText
-            itemLabels[i].font = .systemFont(ofSize: 12.5, weight: on ? .semibold : .regular)
-        }
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        let p = convert(event.locationInWindow, from: nil)
-        for (i, c) in containers.enumerated() where c.convert(c.bounds, to: self).contains(p) {
-            if i != selectedSegment {
-                selectedSegment = i
-                if let action = action { NSApp.sendAction(action, to: target, from: self) }
-            }
-            return
-        }
-    }
-}
-
 private final class HotkeyRecorderView: AppearanceObservingView {
     private let displayLabel = NSTextField(labelWithString: "点击这里，然后按下新的快捷键")
     private let hintLabel = NSTextField(labelWithString: "建议使用 Option / Command / Control / Shift 搭配一个按键")
@@ -443,164 +342,17 @@ private final class WrappingLabel: NSTextField {
     }
 }
 
+/// 右键时现做菜单的容器。
+private final class ContextMenuView: NSView {
+    var makeMenu: (() -> NSMenu?)?
+    override func menu(for event: NSEvent) -> NSMenu? { makeMenu?() }
+}
+
 private final class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
 
-private final class SidebarRow: NSView {
-    typealias Page = SettingsWindowController.Page
-
-    private let iconView = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let countLabel = NSTextField(labelWithString: "")
-    private let indicator = NSView()
-
-    let page: Page
-    var onClick: ((Page) -> Void)?
-    private var theme: VPTheme = .automatic
-    private var hovering = false
-    var isSelected: Bool = false { didSet { applyState() } }
-
-    init(page: Page, count: String?) {
-        self.page = page
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = 11
-        layer?.cornerCurve = .continuous
-        translatesAutoresizingMaskIntoConstraints = false
-
-        let symbol = NSImage(systemSymbolName: page.symbolName, accessibilityDescription: nil)
-        let configured = symbol?.withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
-        iconView.image = configured ?? symbol
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-
-        titleLabel.stringValue = page.title
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        countLabel.stringValue = count ?? ""
-        countLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-        countLabel.translatesAutoresizingMaskIntoConstraints = false
-        countLabel.isHidden = (count ?? "").isEmpty
-
-        indicator.wantsLayer = true
-        indicator.layer?.cornerRadius = 1.5
-        indicator.translatesAutoresizingMaskIntoConstraints = false
-        indicator.alphaValue = 0
-
-        addSubview(indicator)
-        addSubview(iconView)
-        addSubview(titleLabel)
-        addSubview(countLabel)
-
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 36),
-            indicator.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -2),
-            indicator.centerYAnchor.constraint(equalTo: centerYAnchor),
-            indicator.widthAnchor.constraint(equalToConstant: 3),
-            indicator.heightAnchor.constraint(equalToConstant: 14),
-            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 16),
-            titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 9),
-            titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            countLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            countLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError("not implemented") }
-
-    func updateCount(_ count: String?) {
-        countLabel.stringValue = count ?? ""
-        countLabel.isHidden = (count ?? "").isEmpty
-    }
-
-    func apply(theme: VPTheme) {
-        self.theme = theme
-        indicator.layer?.setAppearanceBackground(theme.accent)
-        applyState()
-    }
-
-    private func applyState() {
-        let bg: NSColor
-        if isSelected {
-            bg = theme.sidebarSel
-        } else if hovering {
-            bg = theme.sidebarHover
-        } else {
-            bg = .clear
-        }
-        layer?.setAppearanceBackground(bg)
-        iconView.contentTintColor = isSelected ? theme.accent : theme.text3
-        titleLabel.font = .systemFont(ofSize: 13, weight: isSelected ? .medium : .regular)
-        titleLabel.textColor = isSelected ? theme.text : theme.text2
-        countLabel.textColor = theme.text3
-        indicator.alphaValue = 0
-        setAccessibilityElement(true)
-        setAccessibilityRole(.button)
-        setAccessibilityLabel(page.title)
-        setAccessibilityValue(isSelected ? "已选择" : "")
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        onClick?(page)
-    }
-
-    override func accessibilityPerformPress() -> Bool {
-        onClick?(page)
-        return true
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach { removeTrackingArea($0) }
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.activeInKeyWindow, .mouseEnteredAndExited, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        hovering = true
-        applyState()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        hovering = false
-        applyState()
-    }
-}
-
 // MARK: - 词库词卡（悬停浮现操作按钮）
-
-private final class VocabChipView: NSView {
-    var onHoverChange: ((Bool) -> Void)?
-    var normalBg: NSColor = .clear
-    var hoverBg: NSColor = .clear
-    private var tracking: NSTrackingArea?
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
-        let t = NSTrackingArea(rect: bounds,
-                               options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-                               owner: self, userInfo: nil)
-        addTrackingArea(t)
-        tracking = t
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        layer?.setAppearanceBackground(hoverBg)
-        onHoverChange?(true)
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        layer?.setAppearanceBackground(normalBg)
-        onHoverChange?(false)
-    }
-}
 
 // MARK: - 录音浮窗样式预览
 
@@ -686,7 +438,8 @@ private final class OverlayStyleTile: NSView {
         self.theme = theme
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 12
+        layer?.cornerRadius = 10
+        layer?.cornerCurve = .continuous
         layer?.setAppearanceBackground(theme.cardAlt)
         layer?.borderWidth = 1
         layer?.setAppearanceBorder(theme.sep)
@@ -697,7 +450,7 @@ private final class OverlayStyleTile: NSView {
         setAccessibilityRole(.radioButton)
         setAccessibilityLabel(style.title)
         let titleLabel = NSTextField(labelWithString: style.title)
-        titleLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
+        titleLabel.font = .preferredFont(forTextStyle: .callout)
         titleLabel.textColor = theme.text
         titleLabel.alignment = .center
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -726,318 +479,13 @@ private final class OverlayStyleTile: NSView {
 
     override func mouseDown(with event: NSEvent) { onSelect?() }
 
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
-}
-
-// MARK: - 墨黑自绘按钮（无边框、圆角实心、文字色固定）
-
-/// 用于定价页激活按钮：墨黑底白字、圆角无边框。
-/// 关键点——激活流程会直接改 `.title`（"激活中…"/"激活"），普通 NSButton 那会丢掉颜色变黑底黑字看不见；
-/// 这里重写 `title` 的赋值，始终把文字重新包成固定色，激活逻辑无需改动。
-final class SolidLabelButton: NSButton {
-    private let titleColor: NSColor
-
-    init(title: String, color: NSColor, target: AnyObject?, action: Selector?) {
-        self.titleColor = color
-        super.init(frame: .zero)
-        self.target = target
-        self.action = action
-        isBordered = false
-        bezelStyle = .regularSquare
-        wantsLayer = true
-        layer?.cornerRadius = 9
-        font = .systemFont(ofSize: 13, weight: .semibold)
-        self.title = title   // 触发 didSet，套上固定色
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override var title: String {
-        didSet {
-            attributedTitle = NSAttributedString(string: title, attributes: [
-                .foregroundColor: titleColor,
-                .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-            ])
-        }
-    }
-
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
-}
-
-/// 自绘下拉选择控件：外观与 VPSegmentedControl 同一套（浅灰轨道底 + 深边框 + 墨黑文字），
-/// 点开用 NSMenu 呈现选项（当前项打勾、统一 13 号字）。用于选项多到横排放不下的场景（如润色模型）。
-final class VPDropdown: NSControl {
-    /// `warn` = 该项处于需要注意的状态（如免费额度已用完）：
-    /// 收起时若选中项 warn，标题用 warnColor（红）提示"要动手"；菜单里则用弱化色，避免满屏红。
-    struct Item { let value: String; let title: String; var warn: Bool = false }
-
-    private let titleLabel: NSTextField
-    private let menuTextColor: NSColor
-    private let menuWarnColor: NSColor
-    private let normalTextColor: NSColor
-    private let selectedWarnColor: NSColor
-    private var items: [Item]
-    private(set) var selectedValue: String
-    var onSelect: ((String) -> Void)?
-
-    init(items: [Item], selectedValue: String,
-         trackBg: NSColor, trackBorder: NSColor, textColor: NSColor, chevronColor: NSColor,
-         warnColor: NSColor? = nil, mutedColor: NSColor? = nil) {
-        self.items = items
-        self.selectedValue = selectedValue
-        self.menuTextColor = textColor
-        self.menuWarnColor = mutedColor ?? chevronColor
-        self.normalTextColor = textColor
-        self.selectedWarnColor = warnColor ?? textColor
-        let current = items.first { $0.value == selectedValue }
-        self.titleLabel = NSTextField(labelWithString: current?.title ?? selectedValue)
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        wantsLayer = true
-        layer?.cornerRadius = 6
-        layer?.setAppearanceBackground(trackBg)
-        layer?.borderWidth = 1
-        layer?.setAppearanceBorder(trackBorder)
-
-        titleLabel.font = .systemFont(ofSize: 13)
-        titleLabel.textColor = (current?.warn == true) ? (warnColor ?? textColor) : textColor
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(titleLabel)
-
-        // 系统箭头图标（与原生控件同款），比文字符号更协调
-        let chevron = NSImageView()
-        if let img = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil) {
-            chevron.image = img.withSymbolConfiguration(
-                .init(pointSize: 9.5, weight: .semibold))
-            chevron.contentTintColor = chevronColor
-        }
-        chevron.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(chevron)
-
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 28),
-            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: chevron.leadingAnchor, constant: -8),
-            chevron.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            chevron.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func mouseDown(with event: NSEvent) {
-        let menu = NSMenu()
-        menu.minimumWidth = bounds.width
-        for item in items {
-            let mi = NSMenuItem(title: "", action: #selector(pick(_:)), keyEquivalent: "")
-            mi.target = self
-            mi.representedObject = item.value
-            mi.attributedTitle = NSAttributedString(
-                string: item.title,
-                attributes: [.font: NSFont.systemFont(ofSize: 13),
-                             .foregroundColor: item.warn ? menuWarnColor : menuTextColor])
-            mi.state = (item.value == selectedValue) ? .on : .off
-            menu.addItem(mi)
-        }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.height + 4), in: self)
-    }
-
-    @objc private func pick(_ sender: NSMenuItem) {
-        guard let value = sender.representedObject as? String else { return }
-        selectedValue = value
-        let picked = items.first { $0.value == value }
-        titleLabel.stringValue = picked?.title ?? value
-        titleLabel.textColor = (picked?.warn == true) ? selectedWarnColor : normalTextColor
-        onSelect?(value)
-    }
-}
-
-/// 全 App 统一的自绘按钮：固定高度 / 圆角 / 字重，带顺滑悬停反馈，替代散落各处的系统 .rounded 按钮。
-/// 4 种样式：主操作实心(primary) / 次操作描边(secondary) / 危险操作(danger) / 图标(icon)。
-/// 2 种尺寸：regular(高 30) / small(高 26，用于卡片内行内操作)。
-final class VPButton: NSButton {
-    enum Style { case primary, secondary, danger, icon }
-    enum Size { case regular, small }
-
-    private let style: Style
-    private let size: Size
-    private let titleColor: NSColor
-    private let bgNormal: NSColor
-    private let bgHover: NSColor
-    private var hovering = false
-
-    init(title: String, style: Style, size: Size = .regular, theme: VPTheme,
-                     target: AnyObject?, action: Selector?) {
-        self.style = style
-        self.size = size
-        switch style {
-        case .primary:
-            titleColor = theme.onAccent
-            bgNormal = theme.accent
-            bgHover = theme.accent.appearanceBlended(withFraction: 0.16, of: theme.onAccent)
-        case .secondary:
-            titleColor = theme.text
-            bgNormal = theme.card
-            bgHover = theme.cardAlt
-        case .danger:
-            titleColor = theme.danger
-            bgNormal = theme.card
-            bgHover = theme.danger.withAlphaComponent(0.07)
-        case .icon:
-            titleColor = theme.text3
-            bgNormal = .clear
-            bgHover = theme.cardAlt
-        }
-        super.init(frame: .zero)
-        self.target = target
-        self.action = action
-        isBordered = false
-        bezelStyle = .regularSquare
-        focusRingType = .none
-        wantsLayer = true
-        layer?.cornerRadius = (style == .icon) ? 9 : 10
-        layer?.cornerCurve = .continuous
-        switch style {
-        case .secondary:
-            layer?.borderWidth = 1
-            layer?.setAppearanceBorder(theme.text.withAlphaComponent(0.14))
-        case .danger:
-            layer?.borderWidth = 1
-            layer?.setAppearanceBorder(theme.danger.withAlphaComponent(0.32))
-        default:
-            layer?.borderWidth = 0
-        }
-        self.title = title   // 触发 didSet 套字色
-        updateBackground()
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    private var fontSize: CGFloat { size == .regular ? 13 : 12 }
-    private var fixedHeight: CGFloat { size == .regular ? 30 : 26 }
-    private var hPadding: CGFloat { size == .regular ? 14 : 12 }
-
-    override var title: String {
-        didSet {
-            let p = NSMutableParagraphStyle(); p.alignment = .center
-            attributedTitle = NSAttributedString(string: title, attributes: [
-                .foregroundColor: titleColor,
-                .font: NSFont.systemFont(ofSize: fontSize, weight: .medium),
-                .paragraphStyle: p,
-            ])
-        }
-    }
-
-    override var intrinsicContentSize: NSSize {
-        if style == .icon { return NSSize(width: fixedHeight, height: fixedHeight) }
-        let base = super.intrinsicContentSize
-        return NSSize(width: base.width + hPadding * 2, height: fixedHeight)
-    }
-
-    private func updateBackground() {
-        layer?.setAppearanceBackground((hovering ? bgHover : bgNormal))
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach { removeTrackingArea($0) }
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
-            owner: self, userInfo: nil))
-    }
-
-    override func mouseEntered(with event: NSEvent) { hovering = true; updateBackground() }
-    override func mouseExited(with event: NSEvent) { hovering = false; updateBackground() }
-
-    override var isEnabled: Bool {
-        didSet { alphaValue = isEnabled ? 1 : 0.45 }
-    }
-
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
-}
-
-/// 自绘滑动开关（iOS 风格）：开=近黑底圆钮在右，关=灰底圆钮在左；切换带平滑动画。
-/// 用 `isOn` 读写状态、target/action 回调，替代系统蓝色复选框。
-final class VPToggle: NSControl {
-    private let trackOn: NSColor
-    private let trackOff: NSColor
-    private let trackLayer = CALayer()
-    private let knobLayer = CALayer()
-
-    private let trackW: CGFloat = 38
-    private let trackH: CGFloat = 22
-    private let knobD: CGFloat = 18
-    private let inset: CGFloat = 2
-
-    private(set) var isOn = false
-
-    fileprivate init(theme: VPTheme, target: AnyObject?, action: Selector?) {
-        trackOn = theme.accent
-        trackOff = theme.text.withAlphaComponent(0.20)
-        super.init(frame: NSRect(x: 0, y: 0, width: trackW, height: trackH))
-        self.target = target
-        self.action = action
-        wantsLayer = true
-        translatesAutoresizingMaskIntoConstraints = false
-        widthAnchor.constraint(equalToConstant: trackW).isActive = true
-        heightAnchor.constraint(equalToConstant: trackH).isActive = true
-
-        trackLayer.frame = NSRect(x: 0, y: 0, width: trackW, height: trackH)
-        trackLayer.cornerRadius = trackH / 2
-        layer?.addSublayer(trackLayer)
-
-        knobLayer.frame = NSRect(x: inset, y: inset, width: knobD, height: knobD)
-        knobLayer.cornerRadius = knobD / 2
-        knobLayer.setAppearanceBackground(theme.onAccent)   // 浅色下为白
-        knobLayer.setAppearanceShadow(NSColor.black)
-        knobLayer.shadowOpacity = 0.18
-        knobLayer.shadowRadius = 1.5
-        knobLayer.shadowOffset = CGSize(width: 0, height: -0.5)
-        layer?.addSublayer(knobLayer)
-
-        render(animated: false)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    /// 设定开关状态（不触发 action）。animated=false 用于首次回显。
-    func setOn(_ on: Bool, animated: Bool) {
-        isOn = on
-        render(animated: animated)
-    }
-
-    private func render(animated: Bool) {
-        let knobX = isOn ? (trackW - knobD - inset) : inset
-        if !animated {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-        }
-        trackLayer.setAppearanceBackground((isOn ? trackOn : trackOff))
-        knobLayer.frame = NSRect(x: knobX, y: inset, width: knobD, height: knobD)
-        if !animated { CATransaction.commit() }
-    }
-
-    override func mouseDown(with event: NSEvent) { toggleByUser() }
-
-    private func toggleByUser() {
-        isOn.toggle()
-        render(animated: true)
-        sendAction(action, to: target)
-    }
-
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
-
-    // 辅助功能：读屏 / 自动化能读到开关状态并「按下」切换（原先只认鼠标，VoiceOver 用户点不了）
-    override func isAccessibilityElement() -> Bool { true }
-    override func accessibilityRole() -> NSAccessibility.Role? { .checkBox }
-    override func accessibilitySubrole() -> NSAccessibility.Subrole? { .switch }
-    override func accessibilityValue() -> Any? { NSNumber(value: isOn) }
-    override func accessibilityPerformPress() -> Bool {
-        toggleByUser()
-        return true
+    // 打开「键盘导航」后可以用 Tab 移到磁贴上，按空格选中
+    override var acceptsFirstResponder: Bool { NSApp.isFullKeyboardAccessEnabled }
+    override var canBecomeKeyView: Bool { NSApp.isFullKeyboardAccessEnabled }
+    override var focusRingMaskBounds: NSRect { bounds }
+    override func drawFocusRingMask() { NSBezierPath(roundedRect: bounds, xRadius: 10, yRadius: 10).fill() }
+    override func keyDown(with event: NSEvent) {
+        if event.charactersIgnoringModifiers == " " { onSelect?() } else { super.keyDown(with: event) }
     }
 }
 
@@ -1098,7 +546,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private let historyStore = PolishHistoryStore()
     private static let sharedConnectionChecks = ConnectionCheckStore()
     private let connectionChecks = SettingsWindowController.sharedConnectionChecks
-    private var renderedHealthIsOK = false
     private let audioStore = AudioClipStore.defaultStore()
     private var historyAudioPlayer: AVAudioPlayer?
     private var processingIndex: Int?               // 正在重新润色/转写的那条（行内转圈）
@@ -1109,16 +556,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var cardOutputLabels: [Int: NSTextField] = [:]      // 每条卡片正文 label，便于就地刷新
     private var cardViews: [Int: NSView] = [:]                  // 每条卡片整体视图，便于就地换整张卡（重转后不整页重建）
     private var selectedPage: Page = .home
-    private var sidebarRows: [Page: SidebarRow] = [:]
-    private let sidebarContainer = AppearanceObservingView()
-    private let contentHost = NSView()
+    private let sidebar = SidebarViewController()
+    private let contentHost = AppearanceObservingView()
     private var historyEntries: [AIPolisher.PolishLog] = []
     private var vocabularyEntries: [VocabularyEntry] = []
     private weak var vocabQuickAddField: NSTextField?
     private var variantPopover: NSPopover?
     private weak var variantPopoverField: NSTextField?
     private var variantPopoverEntryIndex: Int = -1
-    private var vocabFilter = 0   // 0=所有 1=自动学习 2=手动添加
+    private var vocabFilter = 0   // 0=全部 1=自动学习 2=手动添加
+    private var vocabShowsAll = false
+    private weak var vocabMenuAnchor: NSView?   // 「编辑常见错法」气泡钉在哪个按钮上
 
     private var azureFields: [String: NSTextField] = [:]
     private var azureAskTestResult: NSTextField?
@@ -1126,36 +574,26 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     /// 部署列表要读十来秒，按“资源 + 登录”缓存；list 为 nil 表示没读到。
     private var azureDeployments: (key: String, list: [AzureTextDeployment]?)?
     private var azureDeploymentsLoading: String?
-    private weak var azureDeploymentControl: NSPopUpButton?
+    private weak var azureDeploymentControl: VPDropdown?
     private var azureCLIAccounts: [AzureCLIAccount]?   // nil = 还没读取过本机 az 登录
     private var bigASRAPIKeyField: NSSecureTextField?
-    private var bailianKeyField: NSSecureTextField?
-    private var asrVersionControl: VPSegmentedControl?
-    private var asrProviderControl: VPSegmentedControl?
-    private var asrKeyContainer: NSStackView?
-    private var asrGetKeyButton: NSButton?
     private var dashscopeAPIKeyField: NSSecureTextField?
     private var arkAPIKeyField: NSSecureTextField?
     private var geminiAPIKeyField: NSSecureTextField?
-    private var polishProviderControl: VPSegmentedControl?
-    private var polishKeyContainer: NSStackView?
-    private var polishGetKeyButton: NSButton?
     private var asrTestResultLabel: NSTextField?
     private var polishTestResultLabel: NSTextField?
     private var licenseKeyField: NSTextField?       // 激活码输入框
     private var licenseStatusLabel: NSTextField?    // 激活操作结果提示
-    private var healthExpandedOverride: Bool?       // nil=按状态默认（全绿折叠/有问题展开）
     private var asrTestButton: VPButton?
     private var polishTestButton: VPButton?
-    private var autoLearnCheckbox: VPToggle?
-    private var tapToggleCheckbox: VPToggle?
     private var outputLanguagePhraseFields: [String: NSTextField] = [:]
+    private weak var defaultLanguagePopup: VPDropdown?
+    private weak var mouseTranslationLanguagePopup: VPDropdown?
     private var outputLanguageAddNameField: NSTextField?
     private var outputLanguageAddPhrasesField: NSTextField?
     /// 「自定义触发词」是否展开（默认收起：普通用户只需要看到语言开关）
     private var outputLanguageAdvancedExpanded = false
-    private var expandedExploreCards = Set<String>()
-    private var launchAtLoginCheckbox: VPToggle?
+    private var azureAdvancedExpanded = false
 
     // History progressive loading
     private var allHistoryEntries: [AIPolisher.PolishLog] = []
@@ -1163,18 +601,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private let historyBatchSize: Int = 8
     private weak var historyContentStack: NSStackView?
     private weak var historyFooter: NSView?
+    private var historyDay: (title: String, rows: NSStackView)?   // 最后一个日期分组，加载下一批时接着往里放
     private var historyFileMtime: Date?
 
     // Page cache (lazy build, isHidden swap)
-    private var cachedScrolls: [Page: NSScrollView] = [:]
+    private var cachedPages: [Page: NSView] = [:]
     private var activeMicrophonePicker: MicrophonePickerSheet?
 
     private let theme = VPTheme.automatic
     // 这几处原是写死的浅灰：浅色值保持原样，只给深色配对应颜色
-    private static let softFill = VPTheme.adaptive(light: NSColor(white: 0.94, alpha: 1), dark: VPTheme.dark.cardAlt)
-    private static let meterTrack = VPTheme.adaptive(light: NSColor(white: 0.88, alpha: 1), dark: NSColor(white: 1, alpha: 0.14))
-    private static let dropdownBorder = VPTheme.adaptive(light: NSColor.black.withAlphaComponent(0.16),
-                                                         dark: NSColor.white.withAlphaComponent(0.16))
+    private static let softFill = VPTheme.adaptive(light: NSColor(white: 0.94, alpha: 1), dark: NSColor(white: 1, alpha: 0.08))
 
     static func show(delegate: SettingsWindowDelegate, initialPage: Page? = nil) {
         let controller: SettingsWindowController
@@ -1215,6 +651,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             ])
             view.onFinish = { [weak self] in self?.dismissGuide() }
             guideView = view
+            window?.toolbar?.isVisible = false   // 引导盖满窗口，标题和工具栏先让开
+            window?.titleVisibility = .hidden
         }
         guideView?.present(feature: feature, finishTitle: finishTitle, onlyThisFeature: onlyThisFeature)
     }
@@ -1224,44 +662,37 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         guideView?.tearDown()
         guideView?.removeFromSuperview()
         guideView = nil
+        window?.toolbar?.isVisible = true
+        window?.titleVisibility = .visible
     }
 
     init(delegate: SettingsWindowDelegate) {
         self.settingsDelegate = delegate
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1120, height: 780),
+            contentRect: NSRect(origin: .zero, size: Self.defaultSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        window.title = "Typcho"  // 仅供系统辅助功能/窗口菜单，标题栏不显示（侧栏已有带 logo 的名字，避免重复）
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
-        window.minSize = NSSize(width: 1040, height: 600)   // 1040 以下统计大数字会被挤，锁住下限
+        window.title = Page.home.title
+        window.toolbarStyle = .unified
+        window.tabbingMode = .disallowed
         window.isReleasedWhenClosed = false
-        window.contentView = AppearanceObservingView()  // 自定义根视图，用于捕获日/夜模式切换
         super.init(window: window)
         window.delegate = self
         applyMainWindowAppearance()   // 先定外观再建页面，颜色第一次就按对的深浅上
-        if !window.setFrameAutosaveName("VoicePolishSettingsWindow") {
-            window.center()
-        }
-        clampWindowToMinSize()
-        // macOS 26 上自定义 contentView 与窗口之间的宽度跟随（autoresizing 桥接）会丢失，
-        // 布局引擎转而把 contentView 连同窗口压到内容的最小宽度（首页恰好 629，窗口随之变窄）。
-        // 显式把 contentView 宽度钉回窗口内容区，窗口尺寸恢复由用户/frame 恢复控制。
-        if let cv = window.contentView, let guide = window.contentLayoutGuide as? NSLayoutGuide {
-            cv.widthAnchor.constraint(equalTo: guide.widthAnchor).isActive = true
-        }
         setupShell()
         loadVocabularyEntries()
         rebuildSidebar()
         selectPage(.home)
         refreshTrialStatusIfNeeded()
-        // 系统切换外观只刷新颜色，保留输入框、滚动位置和展开状态。
-        (window.contentView as? AppearanceObservingView)?.onAppearanceChange = { [weak self] in
-            self?.applyTheme()
-        }
+        // 用户在系统设置里换强调色时，图层里的颜色快照要重算
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(systemColorsDidChange),
+            name: NSColor.systemColorsDidChangeNotification,
+            object: nil
+        )
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(termCorrectionsDidChangeExternally),
@@ -1332,14 +763,18 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     // MARK: - 外观（只管主窗口）
 
     /// 按「设置 → 外观」给主窗口设外观。只设这一个窗口（它弹出的子窗口、菜单会自动跟随），
-    /// App 其余部分仍锁浅色。外观变化会触发 AppearanceObservingView → applyTheme 刷新全部颜色。
+    /// 外观变化会触发 AppearanceObservingView 刷新全部颜色。
     private func applyMainWindowAppearance() {
         guard let window else { return }
         let appearance = MainWindowAppearance.resolve()
         MainWindowAppearance.applied = appearance
         guard window.appearance?.name != appearance.name else { return }
         window.appearance = appearance
-        applyTheme()
+    }
+
+    @objc private func systemColorsDidChange() {
+        contentHost.refreshAppearance()
+        (sidebar.view as? AppearanceObservingView)?.refreshAppearance()
     }
 
     @objc private func appearanceSettingDidChange() {
@@ -1413,169 +848,78 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         Self.shared = nil
     }
 
-    /// 窗口可能被首次布局/frame 恢复等程序化路径压到 minSize 以下（minSize 只挡手动拖拽），统一补回下限
+    /// 窗口可能被首次布局、尺寸恢复等程序化路径压到下限以下（下限只挡手动拖拽），统一补回来
     func clampWindowToMinSize() {
-        guard let window else { return }
-        if window.frame.width < window.minSize.width || window.frame.height < window.minSize.height {
-            var frame = window.frame
-            frame.size.width = max(frame.size.width, window.minSize.width)
-            frame.size.height = max(frame.size.height, window.minSize.height)
-            window.setFrame(frame, display: true)
-        }
+        guard let window, let size = window.contentView?.frame.size,
+              size.width < Self.minimumSize.width || size.height < Self.minimumSize.height else { return }
+        window.setContentSize(NSSize(width: max(size.width, Self.minimumSize.width),
+                                     height: max(size.height, Self.minimumSize.height)))
     }
 
 
     // MARK: - Shell
 
+    private static let defaultSize = NSSize(width: 940, height: 680)
+    private static let minimumSize = NSSize(width: 820, height: 520)
+
     private func setupShell() {
-        guard let cv = window?.contentView else { return }
-        cv.wantsLayer = true
-        cv.layer?.setAppearanceBackground(theme.bg)
+        guard let window else { return }
+        let content = NSViewController()
+        content.view = contentHost
+        let split = NSSplitViewController()
+        let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
+        sidebarItem.canCollapse = false   // 只有一层导航，收起后就没有别的入口了
+        sidebarItem.minimumThickness = 180
+        sidebarItem.maximumThickness = 240
+        let contentItem = NSSplitViewItem(viewController: content)
+        contentItem.minimumThickness = 560
+        split.addSplitViewItem(sidebarItem)
+        split.addSplitViewItem(contentItem)
+        window.contentViewController = split
+        sidebar.onSelect = { [weak self] in self?.selectPage($0) }
 
-        let navigation = TypchoNavigationSurface(content: sidebarContainer)
-        navigation.translatesAutoresizingMaskIntoConstraints = false
-        cv.addSubview(navigation)
+        let toolbar = NSToolbar(identifier: "TypchoMain")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = false
+        window.toolbar = toolbar
 
-        contentHost.translatesAutoresizingMaskIntoConstraints = false
-        contentHost.wantsLayer = true
-        cv.addSubview(contentHost)
-
-        NSLayoutConstraint.activate([
-            navigation.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 12),
-            navigation.topAnchor.constraint(equalTo: cv.topAnchor, constant: 32),
-            navigation.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -12),
-            navigation.widthAnchor.constraint(equalToConstant: 196),
-            contentHost.leadingAnchor.constraint(equalTo: navigation.trailingAnchor, constant: 4),
-            contentHost.trailingAnchor.constraint(equalTo: cv.trailingAnchor),
-            contentHost.topAnchor.constraint(equalTo: cv.topAnchor),
-            contentHost.bottomAnchor.constraint(equalTo: cv.bottomAnchor),
-        ])
+        window.contentMinSize = Self.minimumSize
+        window.setContentSize(Self.defaultSize)
+        if !window.setFrameUsingName(Self.frameName) { window.center() }
+        window.setFrameAutosaveName(Self.frameName)
+        clampWindowToMinSize()
     }
 
-    func windowDidChangeOcclusionState(_ notification: Notification) {
-        applyTheme()
-    }
-
-    func windowDidChangeBackingProperties(_ notification: Notification) {
-        applyTheme()
-    }
-
-    private func applyTheme() {
-        guard let cv = window?.contentView else { return }
-        cv.layer?.setAppearanceBackground(theme.bg)
-        sidebarContainer.layer?.setAppearanceBackground(.clear)
-        // Glass hosts content in its own rendering hierarchy. Explicitly propagate
-        // the window appearance so cached sidebar layers switch with the page.
-        sidebarContainer.appearance = window?.effectiveAppearance
-        sidebarContainer.refreshAppearance()
-        contentHost.layer?.setAppearanceBackground(theme.bg)
-        window?.backgroundColor = theme.bg
-        (cv as? AppearanceObservingView)?.refreshAppearance()
-    }
+    /// 旧版窗口更大更宽，用新名字保存，避免沿用旧尺寸。
+    private static let frameName = "TypchoMainWindow"
 
     // MARK: - Sidebar
 
+    /// 侧栏的角标和底部卡片。顺带清理过期历史。
     private func rebuildSidebar() {
-        sidebarContainer.subviews.forEach { $0.removeFromSuperview() }
-        sidebarContainer.layer?.setAppearanceBackground(.clear)
-
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 2
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        sidebarContainer.addSubview(stack)
-
-        // Brand
-        let brand = makeBrandHeader()
-        stack.addArrangedSubview(brand)
-        brand.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        stack.setCustomSpacing(14, after: brand)
-
-        // Groups
-        let historyCount = quickHistoryLineCount()
-        let vocabCount = vocabularyEntries.count
-
-        let unread = SupportChatService.shared.unreadCount
-        let groups: [(String?, [(Page, String?)])] = [
-            ("工作台", [(.home, nil), (.history, historyCount > 0 ? "\(historyCount)" : nil)]),
-            ("配置", [(.vocabulary, vocabCount > 0 ? "\(vocabCount)" : nil), (.model, nil), (.explore, nil), (.settings, nil),
-                     (.support, unread > 0 ? "\(unread) 条新回复" : nil)]),
-            (nil, [(.about, nil)]),
-        ]
-
-        sidebarRows.removeAll()
-        for (gtitle, items) in groups {
-            if let gt = gtitle {
-                stack.addArrangedSubview(makeGroupTitle(gt))
-                stack.arrangedSubviews.last!.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-            }
-            for (page, count) in items {
-                let row = SidebarRow(page: page, count: count)
-                row.apply(theme: theme)
-                row.isSelected = (page == selectedPage)
-                row.onClick = { [weak self] in self?.selectPage($0) }
-                sidebarRows[page] = row
-                stack.addArrangedSubview(row)
-                row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-            }
-        }
-
-        // spacer
-        let spacer = NSView()
-        spacer.translatesAutoresizingMaskIntoConstraints = false
-        stack.addArrangedSubview(spacer)
-        spacer.heightAnchor.constraint(greaterThanOrEqualToConstant: 1).isActive = true
-
-        // 底部方案卡：未激活 → 试用 / 试用到期 / 自带 Key；会员 → 只在快到期或已到期时提醒续费，平时不打扰
-        let planCard: NSView? = LicenseManager.shared.isActivated ? makeSidebarMemberRenewalCard() : makeSidebarUpgradeButton()
-        if let upgrade = planCard {
-            stack.addArrangedSubview(upgrade)
-            upgrade.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-            stack.setCustomSpacing(10, after: upgrade)
-        }
-
-        // bottom status
-        let bottom = makeSidebarStatus()
-        stack.addArrangedSubview(bottom)
-        bottom.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: sidebarContainer.leadingAnchor, constant: 8),
-            stack.trailingAnchor.constraint(equalTo: sidebarContainer.trailingAnchor, constant: -8),
-            stack.topAnchor.constraint(equalTo: sidebarContainer.topAnchor, constant: 14),
-            stack.bottomAnchor.constraint(equalTo: sidebarContainer.bottomAnchor, constant: -12),
-        ])
+        historyStore.pruneExpiredEntries()
+        var badges: [Page: Int] = [:]
+        badges[.support] = SupportChatService.shared.unreadCount
+        if let info = settingsDelegate?.pendingUpdateInfo(), info.errorMessage == nil { badges[.about] = 1 }
+        // 未激活 → 试用 / 试用到期 / 自带 Key；会员 → 只在快到期或已到期时提醒续费
+        sidebar.update(badges: badges.filter { $0.value > 0 },
+                       footer: LicenseManager.shared.isActivated ? makeSidebarMemberRenewalCard() : makeSidebarUpgradeButton())
+        updateWindowTitle()
     }
 
-    private func makeBrandHeader() -> NSView {
-        let header = NSView()
-        header.translatesAutoresizingMaskIntoConstraints = false
-        let mark = makeTypchoMark(box: 36, corner: 12, boxColor: theme.accent, waveColor: theme.onAccent)
-        let title = label("Typcho", size: 17, weight: .semibold, color: theme.text)
-        let version = label("语音工作台 · \(Bundle.main.appVersionString)", size: 10, weight: .medium, color: theme.text3)
-        [mark, title, version].forEach {
-            $0.translatesAutoresizingMaskIntoConstraints = false
-            header.addSubview($0)
+    /// 标题就是当前页名；历史和词库在副标题里写数量。
+    private func updateWindowTitle() {
+        window?.title = selectedPage.title
+        switch selectedPage {
+        case .history:
+            let count = quickHistoryLineCount()
+            window?.subtitle = [count > 0 ? "\(count) 条" : nil, AIPolisher.currentHistoryRetention().title].compactMap { $0 }.joined(separator: " · ")
+        case .vocabulary:
+            window?.subtitle = vocabularyEntries.isEmpty ? "" : "\(vocabularyEntries.count) 个词"
+        default:
+            window?.subtitle = ""
         }
-        NSLayoutConstraint.activate([
-            mark.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 10),
-            mark.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            title.leadingAnchor.constraint(equalTo: mark.trailingAnchor, constant: 10),
-            title.topAnchor.constraint(equalTo: mark.topAnchor, constant: -1),
-            version.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            version.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 3),
-            version.trailingAnchor.constraint(lessThanOrEqualTo: header.trailingAnchor, constant: -4),
-            header.heightAnchor.constraint(equalToConstant: 54),
-        ])
-        if let info = settingsDelegate?.pendingUpdateInfo(), info.errorMessage == nil {
-            header.toolTip = "查看新版本"
-            header.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(updateBadgeTapped)))
-        } else {
-            header.toolTip = "查看版本与更新历史"
-            header.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(showUpdateHistory)))
-        }
-        return header
     }
 
     @objc private func showUpdateHistory() {
@@ -1588,53 +932,42 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     private func makeUpdateHistoryPanel() -> NSWindow {
         let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 460),
-                             styleMask: [.titled], backing: .buffered, defer: false)
+                             styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         panel.title = "更新历史"
 
-        let root = NSView()
-        root.wantsLayer = true
-        root.layer?.setAppearanceBackground(theme.bg)
-
-        let heading = label("更新历史", size: 17, weight: .semibold, color: theme.text)
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
-        let sub = label("当前版本 \(Bundle.main.appVersionString) · Build \(build)", size: 12, weight: .regular, color: theme.text3)
-
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.drawsBackground = false
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 22                 // 版本块之间（分隔线两侧各占一半）
+        let header = Form.vstack([Form.text("更新历史", style: .title2, weight: .semibold),
+                                  Form.note("当前版本 \(Bundle.main.appVersionString)（\(build)）")], spacing: 4)
+        let stack = Form.vstack([], spacing: 22)
         stack.translatesAutoresizingMaskIntoConstraints = false
         let doc = FlippedView()
         doc.translatesAutoresizingMaskIntoConstraints = false
         doc.addSubview(stack)
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
         scroll.documentView = doc
         updateHistoryStack = stack
 
-        let close = VPButton(title: "关闭", style: .secondary, size: .regular,
-                             theme: theme, target: self, action: #selector(closeUpdateHistory))
+        let close = VPButton(title: "关闭", target: self, action: #selector(closeUpdateHistory))
+        close.keyEquivalent = "\u{1b}"
 
-        for v in [heading, sub, scroll, close] { root.addSubview(v) }
-        [heading, sub, close].forEach { $0.translatesAutoresizingMaskIntoConstraints = false }
-
+        let root = NSView()
+        for view in [header, scroll, close] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(view)
+        }
         NSLayoutConstraint.activate([
-            heading.topAnchor.constraint(equalTo: root.topAnchor, constant: 26),
-            heading.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 30),
-            sub.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 6),
-            sub.leadingAnchor.constraint(equalTo: heading.leadingAnchor),
-
+            header.topAnchor.constraint(equalTo: root.topAnchor, constant: 24),
+            header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
             // 宽度钉在滚动区上（而不是 contentView 上）：给 window.contentView 加尺寸约束
             // 会和系统的 autoresizing 冲突而被丢弃，面板就会被长段落文字的固有宽度撑爆。
-            scroll.topAnchor.constraint(equalTo: sub.bottomAnchor, constant: 22),
-            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 30),
+            scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 18),
+            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
             scroll.widthAnchor.constraint(equalToConstant: updateHistoryScrollWidth),
-            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -30),
+            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
             scroll.bottomAnchor.constraint(equalTo: close.topAnchor, constant: -18),
-
             doc.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
             doc.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
             doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
@@ -1642,12 +975,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             stack.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: doc.trailingAnchor),
             stack.bottomAnchor.constraint(equalTo: doc.bottomAnchor),
-
-            close.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -30),
-            close.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -24),
+            close.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
+            close.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -20),
         ])
         panel.contentView = root
-        panel.setContentSize(NSSize(width: updateHistoryScrollWidth + 60, height: 560))
+        panel.setContentSize(NSSize(width: updateHistoryScrollWidth + 48, height: 560))
         return panel
     }
 
@@ -1682,9 +1014,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private func setUpdateHistoryMessage(_ text: String) {
         guard let stack = updateHistoryStack else { return }
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let l = label(text, size: 12.5, weight: .regular, color: theme.text3)
-        l.maximumNumberOfLines = 0
-        stack.addArrangedSubview(l)
+        stack.addArrangedSubview(Form.note(text))
     }
 
     /// 正文折行宽度：滚动区宽度再留出竖向滚动条的位置。
@@ -1693,69 +1023,34 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private func renderUpdateHistory(_ entries: [AppcastEntry]) {
         guard let stack = updateHistoryStack else { return }
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let contentWidth = updateHistoryContentWidth
-
         let df = DateFormatter()
         df.dateFormat = "yyyy年M月d日"
         df.locale = Locale(identifier: "zh_CN")
         let current = Bundle.main.appVersionString
-
-        for (idx, e) in entries.enumerated() {
-            // 版本之间加一条细分隔线，避免整页糊成一片
-            if idx > 0 {
-                let sep = NSView()
-                sep.wantsLayer = true
-                sep.layer?.setAppearanceBackground(theme.sep)
-                sep.translatesAutoresizingMaskIntoConstraints = false
-                stack.addArrangedSubview(sep)
-                NSLayoutConstraint.activate([
-                    sep.heightAnchor.constraint(equalToConstant: 1),
-                    sep.widthAnchor.constraint(equalTo: stack.widthAnchor),
-                ])
+        func add(_ view: NSView) {
+            stack.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        for (index, entry) in entries.enumerated() {
+            if index > 0 {
+                let line = NSBox()
+                line.boxType = .separator
+                add(line)
             }
-
-            let row = NSStackView()
-            row.orientation = .vertical
-            row.alignment = .leading
-            row.spacing = 10                       // 版本号与正文之间留出呼吸
-            row.translatesAutoresizingMaskIntoConstraints = false
-
-            let head = NSStackView()
-            head.orientation = .horizontal
-            head.alignment = .centerY
-            head.spacing = 10
-            head.addArrangedSubview(label(e.version, size: 16, weight: .semibold, color: theme.text))
-            if let d = e.pubDate {
-                head.addArrangedSubview(label(df.string(from: d), size: 11.5, weight: .regular, color: theme.text3))
-            }
-            if e.version == current {
-                head.addArrangedSubview(makeSoftTag("当前版本"))
-            }
-            row.addArrangedSubview(head)
-
-            let body = NSTextField(labelWithString: "")
-            body.maximumNumberOfLines = 0
-            body.lineBreakMode = .byWordWrapping
-            body.preferredMaxLayoutWidth = contentWidth        // 有它才知道在哪儿折行
-            body.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            body.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            body.translatesAutoresizingMaskIntoConstraints = false
-            if e.notesHTML.isEmpty {
+            let detail = [entry.pubDate.map(df.string(from:)), entry.version == current ? "当前版本" : nil].compactMap { $0 }
+            let head = Form.hstack([Form.text(entry.version, style: .title3, weight: .semibold),
+                                    Form.note(detail.joined(separator: " · "))], spacing: 10, alignment: .firstBaseline)
+            let body = Form.text("", color: theme.text2, selectable: true)
+            body.preferredMaxLayoutWidth = updateHistoryContentWidth   // 有它才知道在哪儿折行
+            if entry.notesHTML.isEmpty {
                 body.stringValue = "这一版没有留下更新说明。"
-                body.font = .systemFont(ofSize: 12.5)
-                body.textColor = theme.text3
-            } else if let attr = Self.attributedNotes(fromHTML: e.notesHTML,
-                                                      bodyColor: theme.text2, headingColor: theme.text) {
-                body.attributedStringValue = attr
+            } else if let notes = Self.attributedNotes(fromHTML: entry.notesHTML, bodyColor: theme.text2, headingColor: theme.text) {
+                body.attributedStringValue = notes
             } else {
-                body.stringValue = e.notesHTML
-                body.font = .systemFont(ofSize: 12.5)
-                body.textColor = theme.text2
+                body.stringValue = entry.notesHTML
             }
-            row.addArrangedSubview(body)
-
-            stack.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            let row = Form.vstack([head, body], spacing: 10)
+            add(row)
             body.widthAnchor.constraint(equalTo: row.widthAnchor).isActive = true
         }
     }
@@ -1764,109 +1059,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     /// 失败则由调用方回落纯文本。
     private static func attributedNotes(fromHTML html: String,
                                         bodyColor: NSColor, headingColor: NSColor) -> NSAttributedString? {
-        guard let rendered = ReleaseNotesRenderer.attributed(fromHTML: html, bodyColor: bodyColor,
-                                                             headingColor: headingColor) else { return nil }
-        // CSS 里的颜色是按当时的浅色写死的；换回主题动态色，主窗口深色时也看得清（浅色下解析出来还是原来的颜色）。
-        // 只在主窗口这里换，「发现新版本」弹窗那条路不动。
+        // CSS 只认固定颜色，先用黑、红两个记号区分正文和标题，再换成跟随外观的系统色
+        guard let rendered = ReleaseNotesRenderer.attributed(fromHTML: html, bodyColor: .black,
+                                                             headingColor: .red) else { return nil }
         let notes = NSMutableAttributedString(attributedString: rendered)
-        let headingHex = headingColor.cssHex
         notes.enumerateAttributes(in: NSRange(location: 0, length: notes.length)) { attributes, range, _ in
-            guard attributes[.link] == nil, let imported = attributes[.foregroundColor] as? NSColor else { return }
-            notes.addAttribute(.foregroundColor, value: imported.cssHex == headingHex ? headingColor : bodyColor, range: range)
+            guard attributes[.link] == nil, let mark = (attributes[.foregroundColor] as? NSColor)?.usingColorSpace(.sRGB) else { return }
+            notes.addAttribute(.foregroundColor, value: mark.redComponent > 0.5 ? headingColor : bodyColor, range: range)
         }
         return notes
     }
 
-    private func makeNewBadge() -> NSView {
-        let badge = NSView()
-        badge.wantsLayer = true
-        badge.layer?.cornerRadius = 5
-        badge.layer?.setAppearanceBackground(NSColor(hex: 0xE5484D))
-        badge.translatesAutoresizingMaskIntoConstraints = false
-
-        let label = NSTextField(labelWithString: "NEW")
-        label.font = .systemFont(ofSize: 9, weight: .bold)
-        label.textColor = .white
-        label.alignment = .center
-        label.translatesAutoresizingMaskIntoConstraints = false
-        badge.addSubview(label)
-
-        NSLayoutConstraint.activate([
-            badge.heightAnchor.constraint(equalToConstant: 16),
-            badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 31),
-            label.leadingAnchor.constraint(equalTo: badge.leadingAnchor, constant: 6),
-            label.trailingAnchor.constraint(equalTo: badge.trailingAnchor, constant: -6),
-            label.centerYAnchor.constraint(equalTo: badge.centerYAnchor, constant: -0.5),
-        ])
-        return badge
-    }
-
-    @objc private func updateBadgeTapped() {
-        settingsDelegate?.showUpdateDetails(nil)
-    }
-
-    private func makeGroupTitle(_ text: String) -> NSView {
-        let wrap = NSView()
-        wrap.translatesAutoresizingMaskIntoConstraints = false
-        let lbl = NSTextField(labelWithString: text)
-        lbl.font = .systemFont(ofSize: 11, weight: .medium)
-        lbl.textColor = theme.text3
-        lbl.translatesAutoresizingMaskIntoConstraints = false
-        wrap.addSubview(lbl)
-        NSLayoutConstraint.activate([
-            lbl.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: 12),
-            lbl.trailingAnchor.constraint(lessThanOrEqualTo: wrap.trailingAnchor, constant: -12),
-            lbl.topAnchor.constraint(equalTo: wrap.topAnchor, constant: 10),
-            lbl.bottomAnchor.constraint(equalTo: wrap.bottomAnchor, constant: -4),
-        ])
-        return wrap
-    }
-
-    private func makeSidebarStatus() -> NSView {
-        let bottom = NSView()
-        bottom.translatesAutoresizingMaskIntoConstraints = false
-
-        let line = NSBox()
-        line.boxType = .custom
-        line.fillColor = theme.sep
-        line.borderWidth = 0
-        line.translatesAutoresizingMaskIntoConstraints = false
-
-        let micOK = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-        let dot = NSView()
-        dot.wantsLayer = true
-        dot.layer?.setAppearanceBackground((micOK ? theme.ok : theme.text3))
-        dot.layer?.cornerRadius = 3
-        dot.translatesAutoresizingMaskIntoConstraints = false
-
-        let label = NSTextField(labelWithString: micOK ? "麦克风就绪" : "未授权麦克风")
-        label.font = .systemFont(ofSize: 11)
-        label.textColor = theme.text3
-        label.translatesAutoresizingMaskIntoConstraints = false
-
-        bottom.addSubview(line)
-        bottom.addSubview(dot)
-        bottom.addSubview(label)
-
-        NSLayoutConstraint.activate([
-            line.leadingAnchor.constraint(equalTo: bottom.leadingAnchor, constant: 12),
-            line.trailingAnchor.constraint(equalTo: bottom.trailingAnchor, constant: -12),
-            line.topAnchor.constraint(equalTo: bottom.topAnchor),
-            line.heightAnchor.constraint(equalToConstant: 1),
-            dot.leadingAnchor.constraint(equalTo: bottom.leadingAnchor, constant: 14),
-            dot.centerYAnchor.constraint(equalTo: bottom.centerYAnchor, constant: 6),
-            dot.widthAnchor.constraint(equalToConstant: 6),
-            dot.heightAnchor.constraint(equalToConstant: 6),
-            label.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 8),
-            label.centerYAnchor.constraint(equalTo: dot.centerYAnchor),
-            bottom.heightAnchor.constraint(equalToConstant: 38),
-        ])
-        return bottom
-    }
-
     // MARK: - Page switching
 
-    private func selectPage(_ page: Page) {
+    func selectPage(_ page: Page) {
         // Auto-invalidate history if log file changed since last build
         if page == .history,
            let attrs = try? FileManager.default.attributesOfItem(atPath: historyStore.fileURL.path),
@@ -1877,29 +1083,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
 
         selectedPage = page
-        for (k, row) in sidebarRows {
-            row.isSelected = (k == page)
-        }
+        sidebar.select(page)
 
         // Lazy build on first entry
-        if cachedScrolls[page] == nil {
-            let scroll = buildScroll(for: page)
-            cachedScrolls[page] = scroll
-            contentHost.addSubview(scroll)
-            scroll.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                scroll.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor),
-                scroll.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor),
-                scroll.topAnchor.constraint(equalTo: contentHost.topAnchor),
-                scroll.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor),
-            ])
+        if cachedPages[page] == nil {
+            let view = page == .support ? buildSupportPage() : buildScroll(for: page)
+            cachedPages[page] = view
+            Form.pin(view, to: contentHost)
         }
 
         // Toggle visibility instead of destroy/rebuild
-        for (k, scroll) in cachedScrolls {
-            scroll.isHidden = (k != page)
-        }
+        for (k, view) in cachedPages { view.isHidden = (k != page) }
 
+        updateWindowTitle()
+        refreshToolbar()
         if page == .support { supportChatView?.pageDidAppear() }
     }
 
@@ -1909,16 +1106,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var supportObserver: NSObjectProtocol?
 
     /// 反馈页不走通用的「内容多长页面多长」滚动：列表/对话区自己滚、输入区钉在底部，整页正好填满窗口。
-    /// 页头由 SupportChatView 自己画（列表页带「提交工单」按钮，详情页是工单标题）。
-    private func buildSupportScroll() -> NSScrollView {
-        let scroll = NSScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.hasVerticalScroller = false
-        scroll.drawsBackground = false
-        scroll.automaticallyAdjustsContentInsets = false
-        let doc = FlippedView()
-        doc.translatesAutoresizingMaskIntoConstraints = false
-        let chat = SupportChatView(theme: theme, context: SupportChatView.Context(
+    private func buildSupportPage() -> NSView {
+        let chat = SupportChatView(context: SupportChatView.Context(
             latestTranscript: { [weak self] in
                 guard let self, let e = self.historyStore.load(limit: 1).first else { return nil }
                 let audio = e.audioFile.flatMap { self.audioStore.loadData(fileName: $0) }
@@ -1929,47 +1118,37 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         ))
         supportChatView = chat
         SupportChatView.log = { [weak self] in self?.settingsDelegate?.debugLog($0) }
-        doc.addSubview(chat)
-        scroll.documentView = doc
+        let page = NSView()
+        chat.translatesAutoresizingMaskIntoConstraints = false
+        page.addSubview(chat)
+        // 滚动条的位置留在内容列右侧，内容和其他页面对齐
+        let gutter = SupportChatView.scrollerGutter
+        let fill = chat.widthAnchor.constraint(equalTo: page.widthAnchor, constant: gutter - 48)
+        fill.priority = .init(NSLayoutConstraint.Priority.windowSizeStayPut.rawValue - 10)
         NSLayoutConstraint.activate([
-            doc.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
-            doc.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
-            doc.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
-            doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
-            doc.heightAnchor.constraint(equalTo: scroll.contentView.heightAnchor),
-            chat.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 56),
-            // 右边多给一条滚动条空隙：内容仍与其它页面一样离右边 56，浮着的滚动条落在空隙里
-            chat.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -56 + SupportChatView.scrollerGutter),
-            chat.topAnchor.constraint(equalTo: doc.topAnchor, constant: 36),
-            chat.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -32),
-            chat.widthAnchor.constraint(lessThanOrEqualToConstant: 880 + SupportChatView.scrollerGutter),
+            fill,
+            chat.centerXAnchor.constraint(equalTo: page.centerXAnchor, constant: gutter / 2),
+            chat.widthAnchor.constraint(lessThanOrEqualToConstant: Form.columnWidth + gutter),
+            chat.topAnchor.constraint(equalTo: page.safeAreaLayoutGuide.topAnchor, constant: 12),
+            chat.bottomAnchor.constraint(equalTo: page.bottomAnchor, constant: -20),
         ])
         if supportObserver == nil {
             supportObserver = NotificationCenter.default.addObserver(forName: SupportChatService.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
                 self?.rebuildSidebar()   // 角标跟着未读数变
             }
         }
-        return scroll
+        return page
     }
 
     private func buildScroll(for page: Page) -> NSScrollView {
-        if page == .support { return buildSupportScroll() }
         let scroll = NSScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.hasVerticalScroller = false // 隐藏主页面滚动条，仍可用滚轮和触控板滚动。
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
         scroll.drawsBackground = false
-        scroll.backgroundColor = .clear
-        // 窗口是透明全尺寸标题栏，NSScrollView 会自动再加一段标题栏高度的顶部留白（约 38pt），
-        // 叠上下面的 40 就成了近 80pt 的空档，页面看着头重脚轻。关掉自动留白，顶部只留和侧栏 logo 对齐的一段。
-        scroll.automaticallyAdjustsContentInsets = false
 
         let doc = FlippedView()
         doc.translatesAutoresizingMaskIntoConstraints = false
-
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 20
+        let stack = Form.vstack([], spacing: Form.sectionSpacing)
         stack.translatesAutoresizingMaskIntoConstraints = false
         doc.addSubview(stack)
 
@@ -1981,7 +1160,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         case .explore: buildExplore(into: stack)
         case .settings: buildSettings(into: stack)
         case .about: buildAbout(into: stack)
-        case .support: break   // 见 buildSupportScroll
+        case .support: break   // 见 buildSupportPage
         }
 
         for v in stack.arrangedSubviews {
@@ -1990,15 +1169,18 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
         scroll.documentView = doc
 
+        // 内容列居中、不超过 660：再宽一行字太长，行尾的开关也离标题太远
+        let fill = stack.widthAnchor.constraint(equalTo: doc.widthAnchor, constant: -48)
+        fill.priority = .init(NSLayoutConstraint.Priority.windowSizeStayPut.rawValue - 10)   // 不能反过来拽窗口
         NSLayoutConstraint.activate([
             doc.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
-            doc.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
             doc.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
             doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
-            stack.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 36),
-            stack.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -36),
-            stack.topAnchor.constraint(equalTo: doc.topAnchor, constant: 44),
-            stack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -48),
+            fill,
+            stack.centerXAnchor.constraint(equalTo: doc.centerXAnchor),
+            stack.widthAnchor.constraint(lessThanOrEqualToConstant: Form.columnWidth),
+            stack.topAnchor.constraint(equalTo: doc.topAnchor, constant: 12),
+            stack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -32),
         ])
 
         // Only history page needs lazy-load scroll listener
@@ -2018,35 +1200,44 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     /// Drop the cached view for the given pages so they rebuild on next entry.
     /// If the currently-visible page is invalidated, rebuild it immediately.
     private func invalidate(_ pages: Page...) {
+        let rebuildsVisiblePage = pages.contains(selectedPage)
+        // 正在编辑的输入框先收尾，改到一半的内容才不会跟着旧页面一起丢掉
+        if rebuildsVisiblePage, let editor = window?.firstResponder as? NSTextView, editor.isDescendant(of: contentHost) {
+            window?.makeFirstResponder(nil)
+        }
+        let offset = (cachedPages[selectedPage] as? NSScrollView)?.contentView.bounds.origin
+        let loaded = historyVisibleCount
         for p in pages {
-            if let scroll = cachedScrolls.removeValue(forKey: p) {
-                if p == .history {
-                    NotificationCenter.default.removeObserver(
-                        self,
-                        name: NSView.boundsDidChangeNotification,
-                        object: scroll.contentView
-                    )
-                    historyContentStack = nil
-                    historyFooter = nil
-                }
-                scroll.removeFromSuperview()
-            }
+            guard let page = cachedPages.removeValue(forKey: p) else { continue }
+            if p == .history, let scroll = page as? NSScrollView { detachHistory(scroll) }
+            page.removeFromSuperview()
         }
-        if pages.contains(selectedPage) {
-            selectPage(selectedPage)
+        guard rebuildsVisiblePage else { return }
+        selectPage(selectedPage)
+        guard let offset, let scroll = cachedPages[selectedPage] as? NSScrollView else { return }
+        if selectedPage == .history {
+            while historyVisibleCount < min(loaded, allHistoryEntries.count) { appendNextHistoryBatch() }
         }
+        scroll.layoutSubtreeIfNeeded()
+        scroll.contentView.scroll(to: scroll.contentView.constrainBoundsRect(
+            NSRect(origin: offset, size: scroll.contentView.bounds.size)).origin)
+        scroll.reflectScrolledClipView(scroll.contentView)
     }
 
-    /// Wipe all caches (e.g. on theme change) and rebuild the visible page.
-    private func reload() {
-        for (_, scroll) in cachedScrolls {
-            scroll.removeFromSuperview()
-        }
-        cachedScrolls.removeAll()
-        NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
+    private func detachHistory(_ scroll: NSScrollView) {
+        NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         historyContentStack = nil
         historyFooter = nil
-        contentHost.layer?.setAppearanceBackground(theme.bg)
+        historyDay = nil
+    }
+
+    /// Wipe all caches and rebuild the visible page.
+    private func reload() {
+        for (page, view) in cachedPages {
+            if page == .history, let scroll = view as? NSScrollView { detachHistory(scroll) }
+            view.removeFromSuperview()
+        }
+        cachedPages.removeAll()
         selectPage(selectedPage)
     }
 
@@ -2065,197 +1256,86 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     // MARK: - Page: Home
 
     private func buildHome(into stack: NSStackView) {
-        stack.addArrangedSubview(pageHeader(eyebrow: "TYPCHO / 工作台", title: "让想法，自然成文。",
-                                             sub: "说话、整理、翻译，在光标所在的地方完成。"))
-        stack.setCustomSpacing(20, after: stack.arrangedSubviews.last!)
+        let items = healthItems()
+        let problems = items.filter { $0.state == .problem }
+        if !problems.isEmpty {
+            stack.addArrangedSubview(Form.section("需要处理", rows: problems.map(makeHealthRow)))
+        }
+        stack.addArrangedSubview(makeStartSection())
+        stack.addArrangedSubview(makeUsageSection(InputStats.shared))
+        let fine = items.filter { $0.state != .problem }
+        if !fine.isEmpty { stack.addArrangedSubview(Form.section("状态", rows: fine.map(makeHealthRow))) }
+    }
 
-        // Hero
-        let hero = makeHomeHero()
-        stack.addArrangedSubview(hero)
-        stack.setCustomSpacing(16, after: hero)
+    /// 首页第一件事：告诉用户按哪个键开始说话，键位就地可改。
+    private func makeStartSection() -> NSView {
+        let tapToggle = RecordingHotkeyBehavior.isTapToggleEnabled
+        func title(_ text: String) -> NSTextField {
+            let field = NSTextField(labelWithString: text)
+            field.font = .systemFont(ofSize: NSFont.preferredFont(forTextStyle: .title2).pointSize, weight: .semibold)
+            return field
+        }
+        let picker = makeHotkeyPicker()
+        picker.controlSize = .large
+        picker.font = .systemFont(ofSize: NSFont.systemFontSize(for: .large), weight: .medium)
+        let line = Form.hstack([title(tapToggle ? "长按或单击" : "长按"), picker, title("开始说话")], spacing: 10)
+        let detail = Form.note(tapToggle ? "长按时松开就结束；单击时再单击一次结束。文字会自动输入到光标处。"
+                                         : "松开就结束，文字会自动输入到光标处。")
+        let more = VPButton(title: "探索用法", target: self, action: #selector(openExplore))
+        return Form.section(rows: [
+            Form.wide(Form.vstack([line, detail], spacing: 10), vertical: 18),
+            Form.row(symbol: Form.symbol("cursorarrow.click"), "也可以用鼠标和语音口令",
+                     detail: "按住输入框说话，按住空白处问 AI，结尾说「用英文」就翻译。", control: more),
+        ])
+    }
 
-        // Stats
-        let stats = InputStats.shared
+    @objc private func openExplore() { selectPage(.explore) }
+
+    /// 四个总数和近 6 周的柱状图放在一起；标题行平时写连续天数，指针停在某天时写那天的用量。
+    private func makeUsageSection(_ stats: InputStats) -> NSView {
         let today = stats.today()
         let week = stats.currentWeekTotal()
         let month = stats.currentMonthTotal()
-        let allTime = stats.allTimeTotal()
-        let statsGrid = makeStatsGrid([
-            ("今日", today.charCount, "\(today.sessionCount) 次会话"),
-            ("本周", week.chars, "\(week.sessions) 次"),
-            ("本月", month.chars, "\(month.sessions) 次"),
-            ("累计", allTime.chars, "\(allTime.sessions) 次"),
-        ])
-        stack.addArrangedSubview(statsGrid)
-        stack.setCustomSpacing(24, after: statsGrid)
+        let total = stats.allTimeTotal()
+        let columns = Form.hstack([
+            makeStat("今天", today.charCount, today.sessionCount), makeStat("本周", week.chars, week.sessions),
+            makeStat("本月", month.chars, month.sessions), makeStat("累计", total.chars, total.sessions),
+        ], spacing: 12, alignment: .top)
+        columns.distribution = .fillEqually
 
-        // 近 6 周一行圆点 + 连续天数（Ray 2026-09-15 选的方案三；不带标题）
-        let rhythmCard = makeRhythmCard(stats: stats)
-        stack.addArrangedSubview(rhythmCard)
-        stack.setCustomSpacing(24, after: rhythmCard)
-
-        let healthTitle = sectionTitle("连接与权限")
-        stack.addArrangedSubview(healthTitle)
-        stack.setCustomSpacing(8, after: healthTitle)
-        let healthCard = makeHealthCard()
-        stack.addArrangedSubview(healthCard)
-        // 反馈搬到侧栏「反馈」页（对话式，能附截图、能收到回复）
-    }
-
-    /// 「节律」卡片：一行墨点（RhythmStripView）+ 一排小标签（连续 / 最长 / 活跃天数 / 最常周几）
-    private func makeRhythmCard(stats: InputStats) -> NSView {
-        let card = makeCard()
         let rhythm = ActivityRhythm.compute(records: stats.allDailyRecords())
-
-        let strip = RhythmStripView()
-        strip.translatesAutoresizingMaskIntoConstraints = false
-        strip.apply(days: rhythm.days, theme: theme)
-
-        let chips = NSStackView()
-        chips.orientation = .horizontal
-        chips.alignment = .centerY
-        chips.spacing = 6
-        let okTag = makeTag("已连续 \(rhythm.currentStreak) 天", bg: RhythmStripView.accent.withAlphaComponent(0.12), fg: RhythmStripView.accent)
-        chips.addArrangedSubview(okTag)
-        chips.addArrangedSubview(makeSoftTag("最长连续 \(rhythm.bestStreak) 天"))
-        chips.addArrangedSubview(makeSoftTag("活跃 \(rhythm.activeDays) 天"))
-        if let w = rhythm.busiestWeekday {
-            chips.addArrangedSubview(makeSoftTag("最常在\(ActivityRhythm.weekdayNames[w])用"))
+        let resting = rhythm.currentStreak > 1 ? "已连续使用 \(rhythm.currentStreak) 天" : ""
+        let caption = Form.value(resting)
+        caption.font = .monospacedDigitSystemFont(ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .regular)
+        let chart = DailyActivityChart(days: rhythm.days)
+        chart.onHover = { [weak caption] day in
+            caption?.stringValue = day.map(DailyActivityChart.summary) ?? resting
         }
-
-        let column = NSStackView()
-        column.orientation = .vertical
-        column.alignment = .leading
-        column.spacing = 12
-        column.translatesAutoresizingMaskIntoConstraints = false
-        column.edgeInsets = NSEdgeInsets(top: 16, left: 24, bottom: 16, right: 24)
-        column.addArrangedSubview(strip)
-        column.addArrangedSubview(chips)
-        mount(column, in: card)
-        strip.widthAnchor.constraint(equalTo: column.widthAnchor, constant: -48).isActive = true
-        return card
+        return Form.section("用量", accessory: caption, rows: [Form.wide(columns, vertical: 14), Form.wide(chart, vertical: 14)])
     }
 
-    private func makeHomeHero() -> NSView {
-        let card = makeCard(highlighted: true)
-
-        let tapToggleEnabled = RecordingHotkeyBehavior.isTapToggleEnabled
-        let shortcut = RecordingHotkeyShortcut.current
-        let titlePrefix = label(tapToggleEnabled ? "长按或单击" : "长按",
-                                size: 22, weight: .semibold, color: theme.text)
-        let titleSuffix = label("开始说话", size: 22, weight: .semibold, color: theme.text)
-        let hotkeyPicker = makeHotkeyPickerButton()
-
-        titlePrefix.setContentCompressionResistancePriority(.required, for: .horizontal)
-        titleSuffix.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        let titleRow = NSStackView()
-        titleRow.orientation = .horizontal
-        titleRow.alignment = .centerY
-        titleRow.spacing = 8
-        titleRow.addArrangedSubview(titlePrefix)
-        titleRow.addArrangedSubview(hotkeyPicker)
-        titleRow.addArrangedSubview(titleSuffix)
-        titleRow.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        let descText = tapToggleEnabled
-            ? "\(shortcut.displayName) 长按时松开结束；单击时再次单击结束。结束后自动转写并粘贴。"
-            : "\(shortcut.displayName) 松开后自动转写，并粘贴到当前光标位置。"
-        let desc = label(descText,
-                          size: 13, weight: .regular, color: theme.text3)
-        desc.maximumNumberOfLines = 0
-        desc.lineBreakMode = .byWordWrapping
-
-        let leftStack = NSStackView()
-        leftStack.orientation = .vertical
-        leftStack.alignment = .leading
-        leftStack.spacing = 6
-        leftStack.addArrangedSubview(titleRow)
-        leftStack.addArrangedSubview(desc)
-
-        // 三个鼠标 / 口令用法一眼看到（3.0 新功能），点哪个看哪个的演示
-        let gestures = NSStackView()
-        gestures.orientation = .horizontal
-        gestures.alignment = .centerY
-        gestures.spacing = 18
-        gestures.addArrangedSubview(makeGestureHint(key: "输入框里按住鼠标", label: "说话", feature: .mouseHold))
-        gestures.addArrangedSubview(makeGestureHint(key: "空白处按住鼠标", label: "问 AI", feature: .ask))
-        gestures.addArrangedSubview(makeGestureHint(key: "结尾说「用英文」", label: "翻译", feature: .translation))
-
-        let main = NSStackView()
-        main.orientation = .vertical
-        main.alignment = .leading
-        main.distribution = .fill
-        main.spacing = 14
-        main.edgeInsets = NSEdgeInsets(top: 24, left: 24, bottom: 22, right: 24)
-        main.addArrangedSubview(leftStack)
-        let rule = makeHairline(insetH: 0)
-        main.addArrangedSubview(rule)
-        main.addArrangedSubview(gestures)
-        mount(main, in: card)
-        rule.widthAnchor.constraint(equalTo: main.widthAnchor, constant: -48).isActive = true
-        return card
+    private func makeStat(_ title: String, _ chars: Int, _ sessions: Int) -> NSView {
+        let number = NSTextField(labelWithString: formatNumber(chars))
+        number.font = .monospacedDigitSystemFont(ofSize: 22, weight: .semibold)
+        let unit = Form.value("字")
+        unit.font = .preferredFont(forTextStyle: .callout)
+        let column = Form.vstack([Form.note(title), Form.hstack([number, unit], spacing: 3, alignment: .lastBaseline),
+                                  Form.note("\(sessions.formatted()) 次")], spacing: 3)
+        column.setAccessibilityElement(true)
+        column.setAccessibilityRole(.staticText)
+        column.setAccessibilityLabel("\(title) \(chars.formatted()) 字，\(sessions) 次")
+        return column
     }
 
-    /// 首页快捷用法：键帽样式的动作 + 结果；整块可点，打开该功能的演示
-    private func makeGestureHint(key: String, label text: String, feature: WhatsNewGuide.Feature) -> NSView {
-        let cap = NSView()
-        cap.translatesAutoresizingMaskIntoConstraints = false
-        cap.wantsLayer = true
-        cap.layer?.cornerRadius = 6
-        cap.layer?.borderWidth = 1
-        cap.layer?.setAppearanceBorder(theme.sep)
-        cap.layer?.setAppearanceBackground(theme.cardAlt)
-        let capLabel = label(key, size: 12, weight: .medium, color: theme.text)
-        capLabel.translatesAutoresizingMaskIntoConstraints = false
-        cap.addSubview(capLabel)
-        NSLayoutConstraint.activate([
-            capLabel.leadingAnchor.constraint(equalTo: cap.leadingAnchor, constant: 9),
-            capLabel.trailingAnchor.constraint(equalTo: cap.trailingAnchor, constant: -9),
-            capLabel.topAnchor.constraint(equalTo: cap.topAnchor, constant: 4),
-            capLabel.bottomAnchor.constraint(equalTo: cap.bottomAnchor, constant: -4),
-        ])
-        let arrow = label("→", size: 12, weight: .regular, color: theme.text3)
-        let result = label(text, size: 13, weight: .medium, color: theme.text2)
-        let row = NSStackView(views: [cap, arrow, result])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 8
-        row.toolTip = "看演示"
-        let click = NSClickGestureRecognizer(target: self, action: #selector(gestureHintTapped(_:)))
-        row.addGestureRecognizer(click)
-        row.identifier = NSUserInterfaceItemIdentifier("gesture-\(feature.rawValue)")
-        return row
-    }
-
-    @objc private func gestureHintTapped(_ sender: NSClickGestureRecognizer) {
-        guard let id = sender.view?.identifier?.rawValue, let raw = Int(id.replacingOccurrences(of: "gesture-", with: "")),
-              let feature = WhatsNewGuide.Feature(rawValue: raw) else { return }
-        presentGuide(feature: feature, finishTitle: "完成", onlyThisFeature: true)
-    }
-
-    private func makeHotkeyPickerButton(fontSize: CGFloat = 18) -> NSButton {
-        let button = NSButton(title: "\(RecordingHotkeyShortcut.current.displayName)  ▾",
-                              target: self,
-                              action: #selector(showHotkeyMenu(_:)))
-        button.translatesAutoresizingMaskIntoConstraints = false
-        button.isBordered = false
-        button.font = .systemFont(ofSize: fontSize, weight: .semibold)
-        button.alignment = .center
-        button.contentTintColor = theme.text
-        button.wantsLayer = true
-        button.layer?.cornerRadius = 8
-        button.layer?.borderWidth = 1
-        button.layer?.setAppearanceBorder(theme.sep)
-        button.layer?.setAppearanceBackground(theme.cardAlt)
-        button.layer?.masksToBounds = true
-        button.setButtonType(.momentaryChange)
-        button.toolTip = "选择开始录音快捷键，立即生效"
-        button.setAccessibilityLabel("开始录音快捷键")
-        button.setContentCompressionResistancePriority(.required, for: .horizontal)
-        button.widthAnchor.constraint(greaterThanOrEqualToConstant: max(134, button.intrinsicContentSize.width + 20)).isActive = true
-        button.heightAnchor.constraint(equalToConstant: 38).isActive = true
-        return button
+    private func makeHotkeyPicker() -> NSPopUpButton {
+        let picker = NSPopUpButton(frame: .zero, pullsDown: false)
+        let menu = makeHotkeyMenu()
+        let selected = menu.items.first { $0.state == .on }
+        picker.menu = menu
+        picker.select(selected)
+        picker.toolTip = "选择录音快捷键，立即生效"
+        picker.setAccessibilityLabel("录音快捷键")
+        return picker
     }
 
     private func makeHotkeyMenu() -> NSMenu {
@@ -2329,26 +1409,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return image
     }
 
-    @objc private func showHotkeyMenu(_ sender: NSButton) {
-        let menu = makeHotkeyMenu()
-        let selectedItem = menu.items.first { $0.state == .on }
-        menu.popUp(positioning: selectedItem, at: NSPoint(x: 0, y: sender.bounds.minY - 4), in: sender)
-    }
-
     @objc private func hotkeyMenuItemSelected(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String else { return }
-        if raw == "custom" {
-            presentCustomHotkeyPanel()
-            invalidate(.home)
-            return
+        DispatchQueue.main.async { [self] in   // 等菜单收起再弹窗或重建页面
+            if raw == "custom" {
+                presentCustomHotkeyPanel()
+                invalidate(.home, .settings)   // 取消时弹出按钮要显示回原来的快捷键
+            } else if let modifier = RecordingHotkeyModifier(rawValue: raw) {
+                RecordingHotkeyShortcut.useModifier(modifier)
+                NotificationCenter.default.post(name: .voicePolishHotkeyDidChange, object: nil)
+            }
         }
-        if raw == "custom-current" {
-            return
-        }
-        guard let modifier = RecordingHotkeyModifier(rawValue: raw) else { return }
-        RecordingHotkeyShortcut.useModifier(modifier)
-        NotificationCenter.default.post(name: .voicePolishHotkeyDidChange, object: nil)
-        invalidate(.home)
     }
 
     private func presentCustomHotkeyPanel() {
@@ -2404,74 +1475,21 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         alert.runModal()
     }
 
-    private func makeStatsGrid(_ items: [(String, Int, String)]) -> NSView {
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .top
-        row.distribution = .fillEqually
-        row.spacing = 10
-        for item in items {
-            row.addArrangedSubview(makeStatCard(label: item.0, value: item.1, sub: item.2))
-        }
-        return row
-    }
-
-    private func makeStatCard(label labelText: String, value: Int, sub subText: String) -> NSView {
-        let card = makeCard()
-
-        let eyebrow = label(labelText, size: 11, weight: .medium, color: theme.text3)
-        let big = label(formatNumber(value), size: 30, weight: .bold, color: theme.text)
-        big.font = .monospacedDigitSystemFont(ofSize: 30, weight: .semibold)
-        big.maximumNumberOfLines = 1          // 数字绝不换行（窄窗口下宁可整体缩小，不断成两行）
-        big.lineBreakMode = .byClipping
-        let unit = label("字", size: 13, weight: .regular, color: theme.text3)
-        let sub = label(subText, size: 11, weight: .regular, color: theme.text3)
-
-        let valueRow = NSStackView()
-        valueRow.orientation = .horizontal
-        valueRow.alignment = .lastBaseline
-        valueRow.spacing = 3
-        valueRow.addArrangedSubview(big)
-        valueRow.addArrangedSubview(unit)
-
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 4
-        stack.edgeInsets = NSEdgeInsets(top: 14, left: 18, bottom: 14, right: 18)
-        stack.addArrangedSubview(eyebrow)
-        stack.addArrangedSubview(valueRow)
-        stack.addArrangedSubview(sub)
-        stack.setCustomSpacing(6, after: eyebrow)
-        stack.setCustomSpacing(4, after: valueRow)
-
-        mount(stack, in: card)
-        return card
-    }
-
     // MARK: - 激活 / 升级卡片
 
     private var upgradeSheet: NSWindow?
 
-    /// 侧边栏底部额度升级卡片（仅未激活时显示，激活后消失）。
-    /// 标题 + 今日额度进度条 + 说明 + 墨黑升级按钮；点击任意处弹出激活窗。
+    /// 侧栏底部的试用提示。填了自己 Key 的人已经能用，不推会员。
     private func makeSidebarUpgradeButton() -> NSView? {
-        // 填了自己识别 Key 的人：不管服务器有没有给他起试用，他走的是直连，显示自带 Key 卡
-        if CloudASRTranscriber().isConfigured() && TrialManager.shared.isTrialAvailable {
-            return makeSidebarUpgradeButtonBYOK()
-        }
-        if TrialManager.shared.isInTrial && !TrialManager.shared.isTotalExhausted {
-            return makeSidebarUpgradeButtonTrial()
-        } else if TrialManager.shared.trialExpired || TrialManager.shared.isTotalExhausted {
-            return makeSidebarUpgradeButtonExpired()
-        } else if TrialManager.shared.isTrialAvailable {
-            return makeSidebarUpgradeButtonBYOK()
-        }
-        return nil   // 自己编译的开源版没有托管服务，不推会员
+        let trial = TrialManager.shared
+        guard !CloudASRTranscriber().isConfigured() || !trial.isTrialAvailable else { return nil }
+        if trial.isInTrial && !trial.isTotalExhausted { return makeSidebarUpgradeButtonTrial() }
+        if trial.trialExpired || trial.isTotalExhausted { return makeSidebarUpgradeButtonExpired() }
+        return nil
     }
 
-    /// 侧边栏卡片——会员续费提醒：一次性年卡/赠送的会员 14 天内到期时出现；自动续费的到期前不打扰，
-    /// 真到期（续费失败）才出现。整卡点击 → 定价页。
+    /// 侧栏底部的续费提醒：一次性年卡/赠送的会员 14 天内到期时出现；自动续费的到期前不打扰，
+    /// 真到期（续费失败）才出现。
     private func makeSidebarMemberRenewalCard() -> NSView? {
         let license = LicenseManager.shared
         guard license.isMember, TrialManager.shared.isTrialAvailable else { return nil }
@@ -2480,270 +1498,43 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let expired = license.isMemberExpired()
         let daysLeft = license.memberDaysLeft() ?? 0
         guard expired || (!license.memberAutoRenew && daysLeft <= 14) else { return nil }
-
-        let card = makeUpgradeCard()
-        let title = label(expired ? "会员已到期" : "会员还剩 \(daysLeft) 天", size: 13.5, weight: .semibold, color: theme.text)
-        let sub = label(expired ? "续费后继续免配置使用；也可以在「模型」填入自己的 Key，永久免费。"
-                                : "有效期至 \(license.memberExpiresDay ?? "—")。到期后可续费，或在「模型」填入自己的 Key。",
-                        size: 11.5, weight: .regular, color: theme.text2)
-        sub.maximumNumberOfLines = 0
-        let btn = makeSolidButton(title: "续费 →")
-
-        let stack = makeUpgradeStack(card: card)
-        stack.addArrangedSubview(title)
-        stack.setCustomSpacing(8, after: title)
-        stack.addArrangedSubview(sub)
-        stack.setCustomSpacing(12, after: sub)
-        stack.addArrangedSubview(btn)
-        NSLayoutConstraint.activate([
-            sub.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28),
-            btn.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28),
-        ])
-        finishUpgradeCard(card: card, stack: stack)
-        return card
+        return makeSidebarNote(expired ? "会员已到期" : "会员还剩 \(daysLeft) 天",
+                               detail: expired ? "也可以在「模型」页填自己的 Key，免费使用。" : "有效期至 \(license.memberExpiresDay ?? "—")",
+                               button: "续费…")
     }
 
-    /// 侧边栏卡片——试用中状态。
+    /// 试用中：只讲一个数，7 天总额。用服务器记的 totalUsed，
+    /// 而非 InputStats 的本地输入统计——后者含非试用使用，会显示超额。
+    /// 这里不向服务器刷新试用状态——rebuildSidebar 会被多种通知触发；刷新统一放在 App 激活时做一次。
     private func makeSidebarUpgradeButtonTrial() -> NSView {
-        // 对用户只讲一个数：7 天总额。用服务器记的 totalUsed，
-        // 而非 InputStats 的本地输入统计——后者含非试用使用，会显示超额。
         let used = TrialManager.shared.totalUsed
-        let trialLimit = TrialManager.shared.displayTotalLimit
-        let ratio = max(min(CGFloat(used) / CGFloat(trialLimit), 1), 0.001)
-        let limitStr = TrialManager.formatChars(trialLimit)
-
-        // 注意：这里不要向服务器刷新试用状态——本函数在每次 rebuildSidebar 时都会跑，
-        // 而 rebuildSidebar 会被多种通知触发；刷新统一放在 App 激活时（appDidBecomeActive）做一次。
-
-        let card = makeUpgradeCard()
-
-        // 标题行：「免费试用中」（左）+ 「剩 N 天」（右）
-        let titleLbl = label("免费试用中", size: 13.5, weight: .semibold, color: theme.text)
-        let daysLbl = label("剩 \(TrialManager.shared.daysLeft) 天", size: 12, weight: .semibold, color: theme.text2)
-        daysLbl.setContentHuggingPriority(.required, for: .horizontal)
-        let titleSpacer = NSView()
-        let titleRow = NSStackView()
-        titleRow.orientation = .horizontal
-        titleRow.alignment = .centerY
-        titleRow.spacing = 4
-        titleRow.addArrangedSubview(titleLbl)
-        titleRow.addArrangedSubview(titleSpacer)
-        titleRow.addArrangedSubview(daysLbl)
-
-        // 数字行：已用 3,200 / 10,000 字
-        let (numRow, track) = makeProgressNumRow(usedStr: TrialManager.formatChars(used), limitStr: limitStr, ratio: ratio)
-
-        // 说明
-        let sub = label("7 天共 \(limitStr) 字，用完或到期后可开通会员，或填自己的 Key 永久免费。",
-                        size: 11.5, weight: .regular, color: theme.text2)
-        sub.maximumNumberOfLines = 0
-
-        // Ghost 按钮（白底 + 边框 + 深色文字）
-        let btn = makeGhostButton(title: "查看方案 →")
-
-        let stack = makeUpgradeStack(card: card)
-        stack.addArrangedSubview(titleRow)
-        stack.setCustomSpacing(9, after: titleRow)
-        stack.addArrangedSubview(numRow)
-        stack.setCustomSpacing(7, after: numRow)
-        stack.addArrangedSubview(track)
-        stack.setCustomSpacing(11, after: track)
-        stack.addArrangedSubview(sub)
-        stack.setCustomSpacing(12, after: sub)
-        stack.addArrangedSubview(btn)
-        NSLayoutConstraint.activate([
-            titleRow.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28),
-            numRow.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28),
-            track.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28),
-            sub.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28),
-            btn.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28),
-        ])
-        finishUpgradeCard(card: card, stack: stack)
-        return card
+        let limit = TrialManager.shared.displayTotalLimit
+        let meter = NSProgressIndicator()
+        meter.isIndeterminate = false
+        meter.controlSize = .small
+        meter.maxValue = Double(max(limit, 1))
+        meter.doubleValue = Double(used)
+        meter.setAccessibilityLabel("试用额度")
+        return makeSidebarNote("免费试用还剩 \(TrialManager.shared.daysLeft) 天",
+                               detail: "已用 \(TrialManager.formatChars(used)) / \(TrialManager.formatChars(limit)) 字", meter: meter, button: "查看方案…")
     }
 
-    /// 侧边栏卡片——试用已结束状态。
-    private func makeSidebarUpgradeButtonExpired() -> NSView {
-        let card = makeUpgradeCard()
+    private func makeSidebarNote(_ title: String, detail: String, meter: NSView? = nil, button: String) -> NSView {
+        let views = [Form.text(title, weight: .medium), meter, Form.note(detail),
+                     VPButton(title: button, size: .small, target: self, action: #selector(upgradeSidebarTapped))].compactMap { $0 }
+        let column = Form.vstack(views, spacing: 6)
+        for view in views where !(view is NSButton) { view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true }
+        return column
+    }
 
+    private func makeSidebarUpgradeButtonExpired() -> NSView {
         // 额度先用完（还没满 7 天）和到期是两回事，分开说，免得用户以为「怎么没到 7 天就结束了」
         let quotaUsedUp = TrialManager.shared.isTotalExhausted && !TrialManager.shared.trialExpired
-        let title = label(quotaUsedUp ? "免费试用额度已用完" : "免费试用已结束",
-                          size: 13.5, weight: .semibold, color: theme.text)
-
-        let lead = quotaUsedUp ? "7 天共 \(TrialManager.formatChars(TrialManager.shared.displayTotalLimit)) 字已用完。" : ""
-        let sub = label(lead + "开通会员直接用；或在「模型」填入自己的 Key，永久免费。",
-                        size: 11.5, weight: .regular, color: theme.text2)
-        sub.maximumNumberOfLines = 0
-
-        // 墨黑按钮 → 定价页（整张卡点击同去）：两条路都在那里
-        let btn = makeSolidButton(title: "查看方案 →")
-
-        let stack = makeUpgradeStack(card: card)
-        stack.addArrangedSubview(title)
-        stack.setCustomSpacing(8, after: title)
-        stack.addArrangedSubview(sub)
-        stack.setCustomSpacing(12, after: sub)
-        stack.addArrangedSubview(btn)
-        NSLayoutConstraint.activate([
-            sub.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28),
-            btn.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28),
-        ])
-        finishUpgradeCard(card: card, stack: stack)
-        return card
-    }
-
-    /// 侧边栏卡片——自带 Key 状态。2026-09-14 起不再限每周字数，只留一个温和的会员入口；
-    /// 已激活后整张卡不显示。
-    private func makeSidebarUpgradeButtonBYOK() -> NSView {
-        let card = makeUpgradeCard()
-
-        let title = label("自带 Key · 永久免费", size: 13.5, weight: .semibold, color: theme.text)
-
-        let sub = label("不限字数、不限时间。不想折腾 Key？开通会员，装好就能用。",
-                        size: 11.5, weight: .regular, color: theme.text2)
-        sub.maximumNumberOfLines = 0
-
-        let btn = makeGhostButton(title: "了解会员 →")
-
-        let stack = makeUpgradeStack(card: card)
-        stack.addArrangedSubview(title)
-        stack.setCustomSpacing(8, after: title)
-        stack.addArrangedSubview(sub)
-        stack.setCustomSpacing(12, after: sub)
-        stack.addArrangedSubview(btn)
-        NSLayoutConstraint.activate([
-            sub.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28),
-            btn.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28),
-        ])
-        finishUpgradeCard(card: card, stack: stack)
-        return card
+        return makeSidebarNote(quotaUsedUp ? "免费试用额度已用完" : "免费试用已结束",
+                               detail: "可以在「模型」页填自己的 Key 免费使用，或开通会员。", button: "查看方案…")
     }
 
     // MARK: Upgrade card helpers
-
-    /// 创建卡片容器（圆角、边框、背景）。
-    private func makeUpgradeCard() -> NSView {
-        let card = NSView()
-        card.translatesAutoresizingMaskIntoConstraints = false
-        card.wantsLayer = true
-        card.layer?.setAppearanceBackground(theme.cardAlt)
-        card.layer?.cornerRadius = 12
-        card.layer?.borderWidth = 1
-        card.layer?.setAppearanceBorder(theme.sep)
-        return card
-    }
-
-    /// 创建卡片内的垂直 stack（14pt insets）。
-    private func makeUpgradeStack(card: NSView) -> NSStackView {
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 9
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
-        return stack
-    }
-
-    /// 将 stack 嵌入 card 并绑定四边，同时挂上点击手势。
-    private func finishUpgradeCard(card: NSView, stack: NSStackView, action: Selector = #selector(upgradeSidebarTapped)) {
-        card.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: card.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor),
-        ])
-        let click = NSClickGestureRecognizer(target: self, action: action)
-        card.addGestureRecognizer(click)
-    }
-
-
-    /// 进度数字行（已用 N / Limit 字 ⓘ）+ 进度条，返回两个视图。
-    private func makeProgressNumRow(usedStr: String, limitStr: String, ratio: CGFloat)
-        -> (numRow: NSStackView, track: NSView) {
-        let prefix = label("已用", size: 11.5, weight: .regular, color: theme.text3)
-        prefix.setContentHuggingPriority(.required, for: .horizontal)
-        let num = label("\(usedStr) / \(limitStr)", size: 13, weight: .semibold, color: theme.text)
-        num.setContentHuggingPriority(.required, for: .horizontal)
-        let unit = label("字", size: 11.5, weight: .regular, color: theme.text3)
-        unit.setContentHuggingPriority(.required, for: .horizontal)
-        let info = NSImageView()
-        info.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: "额度说明")
-        info.contentTintColor = theme.text3
-        info.toolTip = "试用 7 天内共 \(limitStr) 字，不按天重置；用完或满 7 天试用结束"
-        info.translatesAutoresizingMaskIntoConstraints = false
-        info.widthAnchor.constraint(equalToConstant: 13).isActive = true
-        info.heightAnchor.constraint(equalToConstant: 13).isActive = true
-        let numSpacer = NSView()
-        let numRow = NSStackView()
-        numRow.orientation = .horizontal
-        numRow.alignment = .centerY
-        numRow.spacing = 4
-        numRow.addArrangedSubview(prefix)
-        numRow.addArrangedSubview(num)
-        numRow.addArrangedSubview(unit)
-        numRow.addArrangedSubview(numSpacer)
-        numRow.addArrangedSubview(info)
-
-        let track = NSView()
-        track.translatesAutoresizingMaskIntoConstraints = false
-        track.wantsLayer = true
-        track.layer?.setAppearanceBackground(Self.meterTrack)
-        track.layer?.cornerRadius = 3
-        let fill = NSView()
-        fill.translatesAutoresizingMaskIntoConstraints = false
-        fill.wantsLayer = true
-        fill.layer?.setAppearanceBackground(theme.accent)
-        fill.layer?.cornerRadius = 3
-        track.addSubview(fill)
-        NSLayoutConstraint.activate([
-            track.heightAnchor.constraint(equalToConstant: 6),
-            fill.leadingAnchor.constraint(equalTo: track.leadingAnchor),
-            fill.topAnchor.constraint(equalTo: track.topAnchor),
-            fill.bottomAnchor.constraint(equalTo: track.bottomAnchor),
-            fill.widthAnchor.constraint(equalTo: track.widthAnchor, multiplier: ratio),
-        ])
-        return (numRow, track)
-    }
-
-    /// 墨黑实心按钮。
-    private func makeSolidButton(title: String) -> NSView {
-        let btn = NSView()
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        btn.wantsLayer = true
-        btn.layer?.setAppearanceBackground(theme.accent)
-        btn.layer?.cornerRadius = 9
-        let lbl = label(title, size: 13, weight: .semibold, color: theme.onAccent)
-        lbl.translatesAutoresizingMaskIntoConstraints = false
-        btn.addSubview(lbl)
-        NSLayoutConstraint.activate([
-            btn.heightAnchor.constraint(equalToConstant: 34),
-            lbl.centerXAnchor.constraint(equalTo: btn.centerXAnchor),
-            lbl.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
-        ])
-        return btn
-    }
-
-    /// Ghost 按钮（白底 + sep 边框 + 深色文字）。
-    private func makeGhostButton(title: String) -> NSView {
-        let btn = NSView()
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        btn.wantsLayer = true
-        btn.layer?.setAppearanceBackground(theme.card)
-        btn.layer?.cornerRadius = 9
-        btn.layer?.borderWidth = 1
-        btn.layer?.setAppearanceBorder(theme.sep)
-        let lbl = label(title, size: 13, weight: .semibold, color: theme.text)
-        lbl.translatesAutoresizingMaskIntoConstraints = false
-        btn.addSubview(lbl)
-        NSLayoutConstraint.activate([
-            btn.heightAnchor.constraint(equalToConstant: 34),
-            lbl.centerXAnchor.constraint(equalTo: btn.centerXAnchor),
-            lbl.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
-        ])
-        return btn
-    }
 
     @objc private func upgradeSidebarTapped() {
         showUpgradeSheet()
@@ -2796,8 +1587,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         ossRow.alignment = .centerY
         ossRow.spacing = 8
         ossRow.addArrangedSubview(makeDarkTag("开源"))
-        ossRow.addArrangedSubview(label("软件开源、永久免费；会员买的是免配置的识别和润色服务", size: 13, weight: .regular, color: theme.text2))
-        ossRow.addArrangedSubview(makeLinkButton(title: "查看源码 →", urlString: AppLinks.sourceCodeURL))
+        ossRow.addArrangedSubview(label("软件开源、永久免费；会员买的是免配置的识别和整理服务", size: 13, weight: .regular, color: theme.text2))
+        ossRow.addArrangedSubview(makeLinkButton(title: "查看源码", urlString: AppLinks.sourceCodeURL))
         headerStack.addArrangedSubview(title)
         headerStack.addArrangedSubview(ossRow)
         stack.addArrangedSubview(headerStack)
@@ -2925,23 +1716,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return row
     }
 
-    /// 灰色「当前/禁用」按钮（浅灰底 + text3 文字，不可点击），对应设计稿 .btn.cur。
+    /// 不可点的按钮，写明当前状态。
     private func makeCurrentButton(title: String) -> NSView {
-        let btn = NSView()
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        btn.wantsLayer = true
-        btn.layer?.setAppearanceBackground(Self.softFill)
-        btn.layer?.cornerRadius = 9
-        let lbl = label(title, size: 13, weight: .semibold, color: theme.text3)
-        lbl.alignment = .center
-        lbl.translatesAutoresizingMaskIntoConstraints = false
-        btn.addSubview(lbl)
-        NSLayoutConstraint.activate([
-            btn.heightAnchor.constraint(equalToConstant: 40),
-            lbl.centerXAnchor.constraint(equalTo: btn.centerXAnchor),
-            lbl.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
-        ])
-        return btn
+        let button = VPButton(title: title, target: nil, action: nil)
+        button.controlSize = .large
+        button.isEnabled = false
+        return button
     }
 
     /// 卡片外壳：圆角白卡，highlighted 时描 2px 近黑边。内部把传入的子视图竖排。
@@ -2950,7 +1730,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         card.translatesAutoresizingMaskIntoConstraints = false
         card.wantsLayer = true
         card.layer?.setAppearanceBackground(theme.card)
-        card.layer?.cornerRadius = 18
+        card.layer?.cornerRadius = 12
         card.layer?.borderWidth = highlighted ? 2 : 1
         card.layer?.setAppearanceBorder((highlighted ? theme.accent : theme.sep))
 
@@ -3024,7 +1804,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             stack.setCustomSpacing(20, after: btn)
             for f in [
                 makeFeatureRow("7 天共 \(TrialManager.formatChars(TrialManager.shared.displayTotalLimit)) 字"),
-                makeFeatureRow("识别 + AI 润色，", muted: "费用我们承担"),
+                makeFeatureRow("识别和文字整理，", muted: "费用我们承担"),
                 makeFeatureRow("不用填 Key，按一下就出字"),
                 makeFeatureRow("到期后可转下面两种"),
             ] {
@@ -3051,10 +1831,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             } else if license.isMember && !license.isMemberExpired() {
                 btn = makeCurrentButton(title: "会员有效 · 至 \(license.memberExpiresDay ?? "—")")
             } else {
-                let solid = makeSolidButton(title: license.isMember ? "续费 →" : "开通会员 →")
-                let click = NSClickGestureRecognizer(target: self, action: #selector(pricingBuyTapped))
-                solid.addGestureRecognizer(click)
-                btn = solid
+                let buy = VPButton(title: license.isMember ? "续费…" : "开通会员…", style: .primary, target: self, action: #selector(pricingBuyTapped))
+                buy.controlSize = .large
+                btn = buy
             }
 
             stack.addArrangedSubview(nameRow)
@@ -3066,7 +1845,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             stack.addArrangedSubview(btn)
             stack.setCustomSpacing(20, after: btn)
             for f in [
-                makeFeatureRow("识别 + 润色 + 问 AI 全包含"),   // 文字过长会把对勾挤没；「免配置」已在卡片标签里
+                makeFeatureRow("识别、整理、问 AI 都包含"),   // 文字过长会把对勾挤没；「免配置」已在卡片标签里
                 makeFeatureRow("银行卡自动续费，", muted: "或微信买一年"),
                 makeFeatureRow("随时可取消自动续费"),
                 makeFeatureRow("到期后仍可填自己的 Key 免费用"),
@@ -3084,8 +1863,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             let price = makePriceRow(main: "免费", per: "· 不限时间")
             let desc = label("填入你自己的 API Key", size: 13, weight: .regular, color: theme.text2)
 
-            let ghost = makeGhostButton(title: "去配置 →")
-            ghost.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(pricingConfigureTapped)))
+            let ghost = VPButton(title: "去配置", target: self, action: #selector(pricingConfigureTapped))
+            ghost.controlSize = .large
 
             stack.addArrangedSubview(nameRow)
             stack.setCustomSpacing(14, after: nameRow)
@@ -3144,41 +1923,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let prompt = label("已经购买过了？粘贴授权码激活", size: 13, weight: .regular, color: theme.text2)
         prompt.alignment = .center
 
-        // 授权码输入框：透明 borderless 字段 + 圆角浅灰底容器（同词库/反馈输入框做法），
-        // 去掉系统蓝聚焦环；文字左右内缩 12pt，和整页灰/墨黑统一。
-        let field = NSTextField()
+        let field = makeTextField("")
         field.placeholderString = "粘贴授权码（购买后邮件里的 TF-XXXX-…）"
-        field.font = monoFont(size: 12, weight: .regular)
-        field.focusRingType = .none
-        field.isBordered = false
-        field.drawsBackground = false
-        field.textColor = theme.text
-        field.translatesAutoresizingMaskIntoConstraints = false
-        if let cell = field.cell as? NSTextFieldCell {
-            cell.usesSingleLineMode = true
-            cell.lineBreakMode = .byTruncatingTail
-        }
+        field.controlSize = .large
+        field.setAccessibilityLabel("授权码")
         licenseKeyField = field
 
-        let fieldWrap = NSView()
-        fieldWrap.wantsLayer = true
-        fieldWrap.layer?.cornerRadius = 9
-        fieldWrap.layer?.borderWidth = 1
-        fieldWrap.layer?.setAppearanceBorder(theme.sep)
-        fieldWrap.layer?.setAppearanceBackground(theme.cardAlt)
-        fieldWrap.translatesAutoresizingMaskIntoConstraints = false
-        fieldWrap.addSubview(field)
-        NSLayoutConstraint.activate([
-            field.leadingAnchor.constraint(equalTo: fieldWrap.leadingAnchor, constant: 12),
-            field.trailingAnchor.constraint(equalTo: fieldWrap.trailingAnchor, constant: -12),
-            field.centerYAnchor.constraint(equalTo: fieldWrap.centerYAnchor),
-        ])
-
-        // 激活按钮：墨黑自绘（onAccent 白字），仍是 NSButton 子类——
-        // activateLicenseTapped 依赖 sender(NSButton) 改 isEnabled/title，激活逻辑保持不变。
-        let activateBtn = SolidLabelButton(title: "激活", color: theme.onAccent,
-                                           target: self, action: #selector(activateLicenseTapped(_:)))
-        activateBtn.layer?.setAppearanceBackground(theme.accent)
+        let activateBtn = VPButton(title: "激活", style: .primary, target: self, action: #selector(activateLicenseTapped(_:)))
+        activateBtn.controlSize = .large
         activateBtn.keyEquivalent = "\r"
 
         let status = label("", size: 12, weight: .regular, color: theme.danger)
@@ -3186,16 +1938,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         status.isHidden = true
         licenseStatusLabel = status
 
-        fieldWrap.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        activateBtn.setContentHuggingPriority(.required, for: .horizontal)
-        activateBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let inputRow = NSStackView()
-        inputRow.orientation = .horizontal
-        inputRow.alignment = .centerY
-        inputRow.spacing = 10
-        inputRow.distribution = .fill
-        inputRow.addArrangedSubview(fieldWrap)
-        inputRow.addArrangedSubview(activateBtn)
+        let inputRow = Form.hstack([field, activateBtn], spacing: 10)
 
         let block = NSStackView()
         block.orientation = .vertical
@@ -3206,12 +1949,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         block.addArrangedSubview(inputRow)
         block.addArrangedSubview(status)
 
-        // 输入框 + 按钮一行，整行约 500 居中；输入框撑开，按钮固定宽，两者等高 40。
         NSLayoutConstraint.activate([
             inputRow.widthAnchor.constraint(equalToConstant: 500),
-            fieldWrap.heightAnchor.constraint(equalToConstant: 40),
-            activateBtn.heightAnchor.constraint(equalToConstant: 40),
-            activateBtn.widthAnchor.constraint(equalToConstant: 84),
             status.widthAnchor.constraint(equalToConstant: 500),
         ])
         return block
@@ -3223,7 +1962,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             ("可以一直免费用吗？",
              "可以。前 7 天我们请你免费体验（零配置）；到期后填入你自己的 API Key，永久免费，不限字数。"),
             ("会员和免费有什么区别？",
-             "功能一样。免费需要你自己去厂商申请 API Key，费用走你自己的账户；会员不用配置，识别和润色走我们的服务。"),
+             "功能一样。免费需要你自己去厂商申请 API Key，费用走你自己的账户；会员不用配置，识别和整理走我们的服务。"),
             ("会员会自动扣费吗？",
              "用银行卡开通的每年自动续费，想停直接回复购买邮件即可取消；用微信买的是一次性一年，不会自动扣费。"),
             ("我的 API Key 安全吗？",
@@ -3381,114 +2120,86 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return accepted
     }
 
-    private func makeHealthCard() -> NSView {
-        let card = makeCard()
-        let micStatus = micStatusInfo()
-        let accessOK = AXIsProcessTrusted()
-        let asrOK = CloudASRTranscriber().isConfigured()
-        let polishOK = isPolishConfigured()
-        let polishOff = (config.string(forKey: "polish_provider") ?? "qwen") == "none"
-        let asrConnection = connectionStatus("asr")
-        let polishConnection = connectionStatus("polish")
+    private struct HealthItem {
+        enum State { case ready, neutral, problem }
+        let title: String
+        let detail: String
+        let state: State
+        let tail: String
+        var fix: (title: String, action: Selector)?
+    }
+
+    private func healthItems() -> [HealthItem] {
+        let polisher = AIPolisher(config: config)
+        let asr = CloudASRTranscriber()
         // 按真实走的通道显示：会员优先时填了 Key 也显示「会员」；没填 Key 时会员 / 试用都算「可用」
-        func hostedRow(ownKey: Bool) -> (sub: String, tail: String)? {
+        func hosted(_ title: String, ownKey: Bool) -> HealthItem? {
             switch HostedRoute.current(ownKeyConfigured: ownKey) {
-            case .member: return ("会员 · 免配置，用我们提供的", "会员")
-            case .trial: return ("试用中 · 用我们提供的", "试用中")
+            case .member: return HealthItem(title: title, detail: "使用会员服务，不用配置", state: .ready, tail: "会员")
+            case .trial: return HealthItem(title: title, detail: "使用试用额度，不用配置", state: .ready, tail: "试用中")
             case .none: return nil
             }
         }
-        let asrHosted = CloudASRTranscriber().currentVersion().provider == .azure ? nil : hostedRow(ownKey: asrOK)
-        let polishHosted = AIPolisher(config: config).usesDirectService ? nil : hostedRow(ownKey: polishOK)
-
-        var rows: [(String, String, Bool, String, Selector?)] = [
-            ("麦克风", micStatus.sub, micStatus.ok, micStatus.tail,
-             micStatus.ok ? nil : #selector(healthMicRowTapped)),
-            ("辅助功能", accessOK ? "可自动粘贴" : "未开启只能复制到剪贴板，点击去系统设置开启",
-             accessOK, accessOK ? "已允许" : "未允许",
-             accessOK ? nil : #selector(healthAccessibilityRowTapped)),
-            asrHosted != nil
-                ? ("语音识别", asrHosted!.sub, true, asrHosted!.tail, nil)
-                : asrOK
-                    ? ("语音识别", CloudASRTranscriber().currentVersion().displayName + " · " + asrConnection.description,
-                       asrConnection.ok, asrConnection.title, nil)
-                    : ("语音识别", "请补全所选识别服务的连接配置", false, "未配置", nil),
-            polishOff
-                ? ("AI 润色", "已选「不优化」，直接输出识别原文", true, "已关闭", nil)
-                : polishHosted != nil
-                    ? ("AI 润色", polishHosted!.sub, true, polishHosted!.tail, nil)
-                    : polishOK
-                        ? ("AI 润色", polishConnection.description, polishConnection.ok, polishConnection.title, nil)
-                        : ("AI 润色", "请补全文本服务的连接配置", false, "未配置", nil),
-        ]
-
-        if AIPolisher(config: config).usesAzure && polishOK {
-            let askConnection = connectionStatus("ask")
-            rows.append(("Azure 问答", askConnection.description, askConnection.ok, askConnection.title, nil))
-        }
-        let allOK = rows.allSatisfy { $0.2 }
-        renderedHealthIsOK = allOK
-        let failCount = rows.filter { !$0.2 }.count
-        // 全绿默认折叠（这块没信息量），有问题默认展开；用户可手动点开/收起。
-        let expanded = healthExpandedOverride ?? !allOK
-
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 0
-
-        stack.addArrangedSubview(makeHealthSummaryRow(allOK: allOK, failCount: failCount, expanded: expanded))
-        if expanded {
-            stack.addArrangedSubview(makeHairline(insetH: 18))
-            for (i, r) in rows.enumerated() {
-                stack.addArrangedSubview(makeHealthRow(label: r.0, sub: r.1, ok: r.2, tail: r.3, action: r.4))
-                if i < rows.count - 1 {
-                    stack.addArrangedSubview(makeHairline(insetH: 18))
-                }
+        func connection(_ title: String, _ scope: String, configured: Bool, name: String? = nil) -> HealthItem {
+            guard configured else {
+                return HealthItem(title: title, detail: "还缺连接信息，现在用不了", state: .problem, tail: "未配置",
+                                  fix: ("去设置", #selector(openModelPage)))
             }
+            let status = connectionStatus(scope)
+            let detail = [name, status.description].compactMap { $0 }.joined(separator: " · ")
+            guard status.ok else {
+                return HealthItem(title: title, detail: detail, state: .problem, tail: status.title, fix: ("去检查", #selector(openModelPage)))
+            }
+            return HealthItem(title: title, detail: detail, state: status.title == "未测试" ? .neutral : .ready, tail: status.title)
         }
-        for v in stack.arrangedSubviews {
-            v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+        let asrOK = asr.isConfigured()
+        let polishOK = isPolishConfigured()
+        var items = [microphoneHealth()]
+        items.append(AXIsProcessTrusted()
+            ? HealthItem(title: "辅助功能", detail: "可以把文字直接输入到光标处", state: .ready, tail: "已允许")
+            : HealthItem(title: "辅助功能", detail: "没有这个权限，文字只能复制到剪贴板", state: .problem, tail: "未允许",
+                         fix: ("打开系统设置…", #selector(healthAccessibilityRowTapped))))
+        items.append((asr.currentVersion().provider == .azure ? nil : hosted("语音识别", ownKey: asrOK))
+            ?? connection("语音识别", "asr", configured: asrOK, name: asr.currentVersion().displayName))
+        if (config.string(forKey: "polish_provider") ?? "qwen") == "none" {
+            items.append(HealthItem(title: "文字整理", detail: "直接输出识别原文", state: .neutral, tail: "已关闭"))
+        } else {
+            items.append((polisher.usesDirectService ? nil : hosted("文字整理", ownKey: polishOK))
+                ?? connection("文字整理", "polish", configured: polishOK))
         }
-
-        mount(stack, in: card)
-        return card
+        if polisher.usesAzure && polishOK { items.append(connection("Azure 问答", "ask", configured: true)) }
+        return items
     }
 
-    /// 摘要行：全绿时绿点「权限与配置已就绪 · 连接需单独测试」，有问题时红字「N 项需要处理」；点击切换展开。
-    private func makeHealthSummaryRow(allOK: Bool, failCount: Int, expanded: Bool) -> NSView {
-        let dot = circle(color: allOK ? theme.ok : theme.danger, size: 8)
-        let l = label(allOK ? "权限与配置已就绪 · 连接需单独测试" : "\(failCount) 项需要处理",
-                      size: 13, weight: .medium, color: allOK ? theme.text : theme.danger)
-        let chevron = NSImageView()
-        chevron.image = NSImage(systemSymbolName: expanded ? "chevron.up" : "chevron.down",
-                                accessibilityDescription: expanded ? "收起" : "展开")
-        chevron.contentTintColor = theme.text3
-        chevron.translatesAutoresizingMaskIntoConstraints = false
-
-        let spacer = NSView()
-        spacer.translatesAutoresizingMaskIntoConstraints = false
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let h = NSStackView()
-        h.orientation = .horizontal
-        h.alignment = .centerY
-        h.spacing = 12
-        h.edgeInsets = NSEdgeInsets(top: 14, left: 20, bottom: 14, right: 20)
-        h.addArrangedSubview(dot)
-        h.addArrangedSubview(l)
-        h.addArrangedSubview(spacer)
-        h.addArrangedSubview(chevron)
-        h.setCustomSpacing(12, after: dot)
-        h.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(toggleHealthExpanded)))
-        return h
+    private func microphoneHealth() -> HealthItem {
+        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        let action = #selector(healthMicRowTapped)
+        switch status {
+        case .authorized:
+            return HealthItem(title: "麦克风", detail: MicrophoneManager.shared.displayName(), state: .ready, tail: "已允许")
+        case .notDetermined:
+            return HealthItem(title: "麦克风", detail: "需要允许后才能录音", state: .problem, tail: "待授权", fix: ("允许…", action))
+        case .restricted:
+            return HealthItem(title: "麦克风", detail: "这台 Mac 限制了麦克风", state: .problem, tail: "受限", fix: ("打开系统设置…", action))
+        default:
+            return HealthItem(title: "麦克风", detail: "之前拒绝过，需要在系统设置里打开", state: .problem, tail: "未允许", fix: ("打开系统设置…", action))
+        }
     }
 
-    @objc private func toggleHealthExpanded() {
-        let current = healthExpandedOverride ?? !renderedHealthIsOK
-        healthExpandedOverride = !current
-        invalidate(.home)
+    /// 状态同时用形状、文字和颜色表达，不只靠颜色。
+    private func makeHealthRow(_ item: HealthItem) -> NSView {
+        let icon: NSView
+        switch item.state {
+        case .ready: icon = Form.symbol("checkmark.circle.fill", color: theme.ok, label: "正常")
+        case .neutral: icon = Form.symbol("circle.dashed", label: "未验证或已关闭")
+        case .problem: icon = Form.symbol("exclamationmark.triangle.fill", color: .systemOrange, label: "需要处理")
+        }
+        let control: NSView = item.fix.map { VPButton(title: $0.title, target: self, action: $0.action) } ?? Form.value(item.tail)
+        return Form.row(symbol: icon, item.title, detail: item.detail, control: control)
     }
+
+    @objc private func openModelPage() { selectPage(.model) }
 
     /// 麦克风：没问过 → 直接唤起系统授权弹窗；被拒过 → 系统不允许再弹，只能带用户去系统设置开。
     @objc private func healthMicRowTapped() {
@@ -3509,157 +2220,66 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         settingsDelegate?.openAccessibilitySettings()
     }
 
-    private func makeHealthRow(label labelText: String, sub: String, ok: Bool, tail: String,
-                               action: Selector? = nil) -> NSView {
-        let dot = circle(color: ok ? theme.ok : theme.danger, size: 8)
-        let l = label(labelText, size: 13, weight: .medium, color: theme.text)
-        let s = label(sub, size: 12, weight: .regular, color: theme.text2)
-        let t = label(tail, size: 12, weight: .medium, color: ok ? theme.ok : theme.danger)
-
-        l.setContentHuggingPriority(.required, for: .horizontal)
-        s.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        s.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        t.setContentHuggingPriority(.required, for: .horizontal)
-
-        let spacer = NSView()
-        spacer.translatesAutoresizingMaskIntoConstraints = false
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let h = NSStackView()
-        h.orientation = .horizontal
-        h.alignment = .centerY
-        h.spacing = 12
-        h.edgeInsets = NSEdgeInsets(top: 14, left: 20, bottom: 14, right: 20)
-        h.addArrangedSubview(dot)
-        h.addArrangedSubview(l)
-        h.addArrangedSubview(s)
-        h.addArrangedSubview(spacer)
-        h.addArrangedSubview(t)
-        h.setCustomSpacing(12, after: dot)
-        h.setCustomSpacing(16, after: l)
-        h.setCustomSpacing(12, after: s)
-        h.setCustomSpacing(0, after: spacer)
-        if let action = action {
-            h.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: action))
-        }
-        return h
-    }
-
-    private func makeHairline(insetH: CGFloat) -> NSView {
-        let wrap = NSView()
-        wrap.translatesAutoresizingMaskIntoConstraints = false
-        let line = NSView()
-        line.wantsLayer = true
-        line.layer?.setAppearanceBackground(theme.sep)
-        line.translatesAutoresizingMaskIntoConstraints = false
-        wrap.addSubview(line)
-        NSLayoutConstraint.activate([
-            line.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: insetH),
-            line.trailingAnchor.constraint(equalTo: wrap.trailingAnchor, constant: -insetH),
-            line.topAnchor.constraint(equalTo: wrap.topAnchor),
-            line.bottomAnchor.constraint(equalTo: wrap.bottomAnchor),
-            line.heightAnchor.constraint(equalToConstant: 1),
-            wrap.heightAnchor.constraint(equalToConstant: 1),
-        ])
-        return wrap
-    }
-
-    private func micStatusInfo() -> (ok: Bool, sub: String, tail: String) {
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized: return (true, "可录音", "已允许")
-        case .denied: return (false, "被拒绝过，点击去系统设置开启", "已拒绝")
-        case .restricted: return (false, "受系统限制", "受限")
-        case .notDetermined: return (false, "点击申请麦克风权限", "待授权")
-        @unknown default: return (false, "未知状态", "未知")
-        }
-    }
-
     // MARK: - Page: Explore
 
     private func buildExplore(into stack: NSStackView) {
-        stack.addArrangedSubview(pageHeader(eyebrow: "TYPCHO / 探索", title: "探索",
-                                             sub: "发现新的输入和表达方式，按需开启。"))
-        stack.setCustomSpacing(20, after: stack.arrangedSubviews.last!)
-        stack.addArrangedSubview(makeExploreCard(
-            id: "translation", title: "语音翻译", summary: "把说出的话翻译成指定语言，直接输入。",
-            rows: [makeDefaultOutputLanguageRow(), makeOutputLanguageCommandRow()],
-            demo: .translation,
-            detailTitle: "语言与口令设置", details: { self.makeOutputLanguageCommandOptions() }
-        ))
-        stack.addArrangedSubview(makeMouseHoldToTalkCard())
-        stack.addArrangedSubview(makeMouseHoldAskCard())
+        stack.addArrangedSubview(makeExploreSection(
+            .mouseHold, .dictate, title: "鼠标长按说话", summary: "在输入框里按住鼠标说话，松开后自动输入。",
+            control: VPToggle(label: "鼠标长按说话", isOn: MouseHoldToTalkSettings.isEnabled,
+                              target: self, action: #selector(mouseHoldToTalkChanged(_:))),
+            rows: makeMouseHoldRows()))
+        stack.addArrangedSubview(makeExploreSection(
+            .ask, .ask, title: "随时问 AI", summary: "在空白处按住鼠标提问，答案显示在旁边。",
+            control: VPToggle(label: "随时问 AI", isOn: MouseHoldToTalkSettings.isAskEnabled,
+                              target: self, action: #selector(mouseHoldAskChanged(_:)))))
+        stack.addArrangedSubview(makeExploreSection(
+            .translation, .translate, title: "语音翻译", summary: "说中文，直接输入英文、日文等其他语言。",
+            rows: makeTranslationRows()))
     }
 
-    private func makeExploreCard(id: String, title: String, summary: String,
-                                 control: NSView? = nil, rows: [NSView] = [],
-                                 demo: WhatsNewGuide.Feature? = nil,
-                                 detailTitle: String = "查看使用方法", details: () -> NSView) -> NSView {
-        let card = makeCard()
-        let column = NSStackView()
-        column.orientation = .vertical
-        column.alignment = .leading
-        column.spacing = 14
-        column.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 18, right: 20)
-
-        let text = NSStackView()
-        text.orientation = .vertical
-        text.alignment = .leading
-        text.spacing = 6
-        text.addArrangedSubview(label(title, size: 16, weight: .semibold, color: theme.text))
-        let desc = label(summary, size: 12.5, weight: .regular, color: theme.text3)
-        desc.maximumNumberOfLines = 0
-        text.addArrangedSubview(desc)
-        text.setHuggingPriority(.defaultLow, for: .horizontal)
-
-        let header = NSStackView()
-        header.orientation = .horizontal
-        header.alignment = .centerY
-        header.distribution = .fill
-        header.spacing = 20
-        header.addArrangedSubview(text)
-        if let control {
-            header.addArrangedSubview(NSView())
-            header.addArrangedSubview(control)
+    /// 一个用法一节：示意图 + 一句话 + 开关，下面是它的选项，最后是演示和分步说明。
+    private func makeExploreSection(_ feature: WhatsNewGuide.Feature, _ art: GestureIllustration.Kind,
+                                    title: String, summary: String, control: NSView? = nil, rows: [NSView] = []) -> NSView {
+        let heading = Form.text(title, style: .title3, weight: .semibold)
+        let intro = Form.row(symbol: GestureIllustration(art), content: Form.vstack([heading, Form.note(summary)], spacing: 4), control: control)
+        let demo = VPButton(title: "看演示", target: self, action: #selector(exploreDemoTapped(_:)))
+        let steps = VPButton(title: "使用方法", target: self, action: #selector(exploreStepsTapped(_:)))
+        for button in [demo, steps] {
+            button.tag = feature.rawValue
+            button.setAccessibilityLabel("\(title)：\(button.title)")
         }
-        column.addArrangedSubview(header)
-        header.widthAnchor.constraint(equalTo: column.widthAnchor, constant: -40).isActive = true
-
-        for row in rows {
-            column.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: column.widthAnchor, constant: -40).isActive = true
-        }
-
-        let expanded = expandedExploreCards.contains(id)
-        let disclosure = VPButton(title: expanded ? "收起说明" : detailTitle,
-                                  style: .secondary, size: .small, theme: theme,
-                                  target: self, action: #selector(exploreCardToggled(_:)))
-        disclosure.identifier = NSUserInterfaceItemIdentifier(id)
-        disclosure.setAccessibilityExpanded(expanded)
-        if let demo {
-            // 「看演示」放在「查看使用方法」左边：动画比文字说明更直观，想重看随时点
-            let demoButton = VPButton(title: "看演示", style: .secondary, size: .small, theme: theme,
-                                      target: self, action: #selector(exploreDemoTapped(_:)))
-            demoButton.tag = demo.rawValue
-            let buttons = NSStackView(views: [demoButton, disclosure])
-            buttons.orientation = .horizontal
-            buttons.spacing = 8
-            column.addArrangedSubview(buttons)
-        } else {
-            column.addArrangedSubview(disclosure)
-        }
-        if expanded {
-            let body = details()
-            column.addArrangedSubview(body)
-            body.widthAnchor.constraint(equalTo: column.widthAnchor, constant: -40).isActive = true
-        }
-        mount(column, in: card)
-        return card
+        let actions = Form.wide(Form.hstack([demo, steps, Form.spacer()]), vertical: 10)
+        return Form.section(rows: [intro] + rows + [actions])
     }
 
-    private func makeExploreHelp(_ text: String) -> NSView {
-        let view = label(text, size: 12.5, weight: .regular, color: theme.text2)
-        view.maximumNumberOfLines = 0
-        return view
+    @objc private func exploreStepsTapped(_ sender: NSButton) {
+        guard let feature = WhatsNewGuide.Feature(rawValue: sender.tag) else { return }
+        Form.stepsPopover(Self.exploreSteps(feature)).show(relativeTo: sender.bounds, of: sender, preferredEdge: .maxY)
+    }
+
+    private static func exploreSteps(_ feature: WhatsNewGuide.Feature) -> [FormStep] {
+        switch feature {
+        case .mouseHold: return [
+            FormStep(symbol: "cursorarrow.click", title: "按住输入框，开始说话", detail: "按到所设时长，看到录音浮窗后再说，松开就结束。"),
+            FormStep(symbol: "lock", title: "向下拖，锁定录音", detail: "移到浮窗上也可以。绿光亮起后松手，可以继续说；点对勾完成，点叉取消。"),
+            FormStep(symbol: "arrow.up.right", title: "向右上滑，翻译这一句", detail: "移回起点附近就恢复原来的输出。"),
+            FormStep(symbol: "xmark.circle", title: "往其他方向拖远，取消", detail: "红光亮起后松手取消。锁定后，按住浮窗向外拖也能取消。"),
+            FormStep(symbol: "info.circle", title: "微信和触控板", detail: "微信里只在聊天窗口底部输入区的左半边生效，会代替微信自带的按住说话。不建议在触控板上使用。"),
+        ]
+        case .ask: return [
+            FormStep(symbol: "cursorarrow.click", title: "按住空白处提问", detail: "松开后显示回答。输入框、按钮和链接不会触发。"),
+            FormStep(symbol: "bubble.left.and.bubble.right", title: "按住回答，继续追问", detail: "AI 会结合前面的对话回答。"),
+            FormStep(symbol: "pin", title: "点图钉，固定回答", detail: "没有固定时，点别处会收起，指针移回来再展开。"),
+            FormStep(symbol: "clock.arrow.circlepath", title: "在历史记录里回看", detail: "同一话题的多轮问答会合并显示。"),
+            FormStep(symbol: "cpu", title: "用哪个模型回答", detail: "和「模型」页的文字整理用同一个；千问支持联网搜索。"),
+        ]
+        case .translation: return [
+            FormStep(symbol: "globe", title: "固定输出一种语言", detail: "在「默认输出语言」里选好，录音浮窗上会显示这个语言。"),
+            FormStep(symbol: "quote.opening", title: "用口令临时切换", detail: "在句首或句尾说「用英文」「翻译成日文」，只管这一句。放在句首时，说完口令稍停一下。"),
+            FormStep(symbol: "arrow.up.right", title: "用鼠标手势", detail: "按住鼠标说话时向右上滑，只翻译这一句。"),
+            FormStep(symbol: "sparkles", title: "需要开启文字整理", detail: "翻译由「模型」页的文字整理完成；失败时会提示，并保留原文。"),
+        ]
+        }
     }
 
     @objc private func exploreDemoTapped(_ sender: NSButton) {
@@ -3667,236 +2287,78 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         presentGuide(feature: feature, finishTitle: "完成", onlyThisFeature: true)
     }
 
-    @objc private func exploreCardToggled(_ sender: NSButton) {
-        guard let id = sender.identifier?.rawValue else { return }
-        if expandedExploreCards.contains(id) {
-            expandedExploreCards.remove(id)
-        } else {
-            expandedExploreCards.insert(id)
-        }
-        invalidate(.explore)
-    }
-
     // MARK: - Page: Settings
 
     private func buildSettings(into stack: NSStackView) {
-        stack.addArrangedSubview(pageHeader(eyebrow: "TYPCHO / 设置", title: "设置",
-                                             sub: "管理启动、音频、快捷键和权限。"))
-        stack.setCustomSpacing(20, after: stack.arrangedSubviews.last!)
+        let appearance = NSSegmentedControl(labels: ["跟随系统", "浅色", "深色"], trackingMode: .selectOne,
+                                            target: self, action: #selector(mainWindowAppearanceChanged(_:)))
+        appearance.selectedSegment = Self.appearanceOptions.firstIndex(of: MainWindowAppearance.current) ?? 0
+        appearance.setAccessibilityLabel("外观")
+        stack.addArrangedSubview(Form.section("通用", rows: [
+            Form.row("登录时启动", detail: "登录这台 Mac 后在后台打开 Typcho。", control:
+                VPToggle(label: "登录时启动", isOn: LaunchAtLogin.isEnabled, target: self, action: #selector(launchAtLoginChanged(_:)))),
+            Form.row("在程序坞中显示", detail: "关闭后仍可从菜单栏图标打开。", control:
+                VPToggle(label: "在程序坞中显示", isOn: DockIcon.isShown, target: self, action: #selector(dockIconChanged(_:)))),
+            Form.row("外观", control: appearance),
+        ]))
 
-        let launchTitle = sectionTitle("启动")
-        stack.addArrangedSubview(launchTitle)
-        stack.setCustomSpacing(8, after: launchTitle)
-        let launchCard = makeLaunchAtLoginCard()
-        stack.addArrangedSubview(launchCard)
-        stack.setCustomSpacing(24, after: launchCard)
+        stack.addArrangedSubview(Form.section("快捷键", rows: [
+            Form.row("录音快捷键", detail: "长按开始说话，松开结束。", control: makeHotkeyPicker()),
+            Form.row("单击也能录音", detail: "短按一次开始，再短按一次结束；长按照常可用。", control:
+                VPToggle(label: "单击也能录音", isOn: RecordingHotkeyBehavior.isTapToggleEnabled, target: self, action: #selector(tapToggleChanged(_:)))),
+        ]))
 
-        let appearanceTitle = sectionTitle("外观")
-        stack.addArrangedSubview(appearanceTitle)
-        stack.setCustomSpacing(8, after: appearanceTitle)
-        let appearanceCard = makeAppearanceCard()
-        stack.addArrangedSubview(appearanceCard)
-        stack.setCustomSpacing(10, after: appearanceCard)
-        let dockCard = makeDockIconCard()
-        stack.addArrangedSubview(dockCard)
-        stack.setCustomSpacing(24, after: dockCard)
+        let microphone = Form.hstack([Form.value(MicrophoneManager.shared.displayName()),
+                                      VPButton(title: "更改…", target: self, action: #selector(openMicrophonePicker))], spacing: 10)
+        stack.addArrangedSubview(Form.section("录音", rows: [
+            Form.row("麦克风", control: microphone),
+            makeOverlayStyleRow(),
+            Form.row("在浮窗上显示取消和完成按钮", detail: "下次录音时生效。", control:
+                VPToggle(label: "在浮窗上显示取消和完成按钮", isOn: OverlayControlsMode.current == .buttons,
+                         target: self, action: #selector(overlayControlsChanged(_:)))),
+        ]))
 
-        let audioTitle = sectionTitle("音频")
-        stack.addArrangedSubview(audioTitle)
-        stack.setCustomSpacing(8, after: audioTitle)
-        let audioCard = makeAudioCard()
-        stack.addArrangedSubview(audioCard)
-        stack.setCustomSpacing(24, after: audioCard)
+        stack.addArrangedSubview(Form.section("鼠标", rows: [
+            Form.row("长按说话、问 AI 和手势翻译", detail: "按住时长、目标语言等选项都在「探索」里。", control:
+                VPButton(title: "打开探索", target: self, action: #selector(openExplore))),
+        ]))
 
-        let mouseTitle = sectionTitle("鼠标操作")
-        stack.addArrangedSubview(mouseTitle)
-        stack.setCustomSpacing(8, after: mouseTitle)
-        let mouseCard = makeMouseInteractionCard()
-        stack.addArrangedSubview(mouseCard)
-        stack.setCustomSpacing(24, after: mouseCard)
-
-        let hotkeyTitle = sectionTitle("快捷键")
-        stack.addArrangedSubview(hotkeyTitle)
-        stack.setCustomSpacing(8, after: hotkeyTitle)
-        let hotkeySelectionCard = makeHotkeySelectionCard()
-        stack.addArrangedSubview(hotkeySelectionCard)
-        stack.setCustomSpacing(10, after: hotkeySelectionCard)
-        let hotkeyCard = makeHotkeyBehaviorCard()
-        stack.addArrangedSubview(hotkeyCard)
-        stack.setCustomSpacing(24, after: hotkeyCard)
-
-        let overlayTitle = sectionTitle("录音浮窗")
-        stack.addArrangedSubview(overlayTitle)
-        stack.setCustomSpacing(8, after: overlayTitle)
-        let overlayCard = makeOverlayStyleCard()
-        stack.addArrangedSubview(overlayCard)
-        stack.setCustomSpacing(24, after: overlayCard)
-
-        // Permissions（个人词库自动学习开关已移至「个人词库」页）
-        stack.addArrangedSubview(makePermissionsCard())
+        stack.addArrangedSubview(Form.section("权限", rows: [
+            makePermissionRow("麦克风", granted: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+                              detail: "用来录音", action: #selector(openMicrophoneSettings)),
+            makePermissionRow("辅助功能", granted: AXIsProcessTrusted(),
+                              detail: "用来监听快捷键、把文字输入到光标处", action: #selector(openAccessibilitySettings)),
+        ]))
     }
 
-    /// 录音浮窗样式选择：两张并排的「静态预览磁贴」，点哪张选哪张（替代原纯文字分段控件）。
-    private func makeOverlayStyleCard() -> NSView {
-        let card = makeCard()
-
-        let styleLabel = label("颜色样式", size: 12.5, weight: .semibold, color: theme.text2)
+    /// 录音浮窗的配色：直接画出样子，点哪张选哪张。
+    private func makeOverlayStyleRow() -> NSView {
         let tiles = OverlayStyle.allCases.map { OverlayStyleTile(style: $0, theme: theme) }
-        let styleTiles = NSStackView(views: tiles)
-        styleTiles.orientation = .horizontal
-        styleTiles.spacing = 12
+        let row = Form.hstack(tiles, spacing: 12)
+        row.distribution = .fillEqually
+        row.setAccessibilityElement(true)
+        row.setAccessibilityRole(.radioGroup)
+        row.setAccessibilityLabel("浮窗配色")
         for tile in tiles {
-            tile.widthAnchor.constraint(equalToConstant: 176).isActive = true
             tile.setSelected(tile.style == OverlayStyle.current)
-            tile.onSelect = { [weak tile, weak styleTiles] in
+            tile.onSelect = { [weak tile, weak row] in
                 guard let tile else { return }
                 UserDefaults.standard.set(tile.style.rawValue, forKey: OverlayStyle.userDefaultsKey)
-                for case let option as OverlayStyleTile in styleTiles?.arrangedSubviews ?? [] {
+                for case let option as OverlayStyleTile in row?.arrangedSubviews ?? [] {
                     option.setSelected(option.style == tile.style)
                 }
             }
         }
-
-        let controlsTitle = label("显示取消 / 完成按钮", size: 13, weight: .medium, color: theme.text)
-        let controlsDesc = label("开启后，录音浮窗两侧会显示可点击按钮；关闭后恢复旧版完整声波胶囊。切换后下次录音生效。",
-                                 size: 12, weight: .regular, color: theme.text3)
-        controlsDesc.maximumNumberOfLines = 0
-        controlsDesc.lineBreakMode = .byWordWrapping
-
-        let controlsText = NSStackView()
-        controlsText.orientation = .vertical
-        controlsText.alignment = .leading
-        controlsText.spacing = 2
-        controlsText.addArrangedSubview(controlsTitle)
-        controlsText.addArrangedSubview(controlsDesc)
-        controlsText.setHuggingPriority(.defaultLow, for: .horizontal)
-        controlsText.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        controlsDesc.widthAnchor.constraint(equalTo: controlsText.widthAnchor).isActive = true
-
-        let controlsToggle = VPToggle(theme: theme, target: self, action: #selector(overlayControlsChanged(_:)))
-        controlsToggle.setOn(OverlayControlsMode.current == .buttons, animated: false)
-        controlsToggle.setContentHuggingPriority(.required, for: .horizontal)
-        controlsToggle.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        let controlsRow = NSView()
-        controlsRow.translatesAutoresizingMaskIntoConstraints = false
-        controlsText.translatesAutoresizingMaskIntoConstraints = false
-        controlsToggle.translatesAutoresizingMaskIntoConstraints = false
-        controlsRow.addSubview(controlsText)
-        controlsRow.addSubview(controlsToggle)
-        NSLayoutConstraint.activate([
-            controlsText.leadingAnchor.constraint(equalTo: controlsRow.leadingAnchor),
-            controlsText.topAnchor.constraint(equalTo: controlsRow.topAnchor),
-            controlsText.bottomAnchor.constraint(equalTo: controlsRow.bottomAnchor),
-            controlsText.trailingAnchor.constraint(equalTo: controlsToggle.leadingAnchor, constant: -16),
-            controlsToggle.trailingAnchor.constraint(equalTo: controlsRow.trailingAnchor),
-            controlsToggle.centerYAnchor.constraint(equalTo: controlsRow.centerYAnchor)
-        ])
-
-        let main = NSStackView()
-        main.orientation = .vertical
-        main.alignment = .leading
-        main.spacing = 12
-        main.edgeInsets = NSEdgeInsets(top: 16, left: 18, bottom: 16, right: 18)
-        main.addArrangedSubview(styleLabel)
-        main.addArrangedSubview(styleTiles)
-        let preview = VPButton(title: "预览浮窗（不录音）", style: .secondary, size: .regular, theme: theme,
-                               target: self, action: #selector(previewOverlayStyle))
-        main.addArrangedSubview(preview)
-        main.setCustomSpacing(16, after: preview)
-        main.addArrangedSubview(controlsRow)
-        controlsRow.widthAnchor.constraint(equalTo: main.widthAnchor, constant: -36).isActive = true
-
-        mount(main, in: card)
-        return card
+        let header = Form.hstack([Form.text("浮窗配色"), Form.spacer(),
+                                  VPButton(title: "预览", target: self, action: #selector(previewOverlayStyle))])
+        let column = Form.vstack([header, row], spacing: 10)
+        for view in [header, row] { view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true }
+        return Form.wide(column, vertical: 10)
     }
 
     @objc private func previewOverlayStyle() { settingsDelegate?.previewRecordingStyle() }
 
     private static let appearanceOptions: [MainWindowAppearance] = [.system, .light, .dark]
-
-    /// 外观：主窗口和问 AI 面板跟随系统 / 浅色 / 深色。录音胶囊等其余窗口仍是浅色。
-    private func makeAppearanceCard() -> NSView {
-        let card = makeCard()
-
-        let title = label("深色模式", size: 14, weight: .medium, color: theme.text)
-        let desc = label("选「跟随系统」时，Mac 切到深色（包括晚上自动切换），主窗口和问 AI 面板也跟着变深。",
-                         size: 12, weight: .regular, color: theme.text3)
-        desc.maximumNumberOfLines = 0
-
-        let seg = VPSegmentedControl(
-            labels: ["跟随系统", "浅色", "深色"],
-            trackBg: theme.cardAlt,
-            trackBorder: theme.sep,
-            selBg: theme.segSelBg,
-            selBorder: theme.sep,
-            selText: theme.text,
-            normalText: theme.text2,
-            target: self,
-            action: #selector(mainWindowAppearanceChanged(_:)))
-        seg.selectedSegment = Self.appearanceOptions.firstIndex(of: MainWindowAppearance.current) ?? 0
-        seg.widthAnchor.constraint(equalToConstant: 270).isActive = true
-        seg.setContentHuggingPriority(.required, for: .horizontal)
-        seg.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        let textStack = NSStackView()
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 2
-        textStack.addArrangedSubview(title)
-        textStack.addArrangedSubview(desc)
-        textStack.setHuggingPriority(.defaultLow, for: .horizontal)
-
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.distribution = .fill
-        row.spacing = 16
-        row.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 16, right: 20)
-        row.addArrangedSubview(textStack)
-        row.addArrangedSubview(seg)
-
-        mount(row, in: card)
-        return card
-    }
-
-    private func makeDockIconCard() -> NSView {
-        let card = makeCard()
-
-        let title = label("在 Dock 中显示", size: 14, weight: .medium, color: theme.text)
-        let desc = label("关闭后 Dock 和 ⌘Tab 里不再出现 Typcho，可从屏幕顶部菜单栏的图标打开。",
-                         size: 12, weight: .regular, color: theme.text3)
-        desc.maximumNumberOfLines = 0
-
-        let toggle = VPToggle(theme: theme, target: self, action: #selector(dockIconChanged(_:)))
-        toggle.setOn(DockIcon.isShown, animated: false)
-        toggle.setAccessibilityLabel("在 Dock 中显示")
-
-        let textStack = NSStackView()
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 2
-        textStack.addArrangedSubview(title)
-        textStack.addArrangedSubview(desc)
-        textStack.setHuggingPriority(.defaultLow, for: .horizontal)
-
-        let spacer = NSView()
-        spacer.translatesAutoresizingMaskIntoConstraints = false
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.distribution = .fill
-        row.spacing = 16
-        row.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 16, right: 20)
-        row.addArrangedSubview(textStack)
-        row.addArrangedSubview(spacer)
-        row.addArrangedSubview(toggle)
-
-        mount(row, in: card)
-        return card
-    }
 
     @objc private func dockIconChanged(_ sender: VPToggle) {
         DockIcon.setShown(sender.isOn)
@@ -3907,7 +2369,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
     }
 
-    @objc private func mainWindowAppearanceChanged(_ sender: VPSegmentedControl) {
+    @objc private func mainWindowAppearanceChanged(_ sender: NSSegmentedControl) {
         let option = Self.appearanceOptions[sender.selectedSegment]
         UserDefaults.standard.set(option.rawValue, forKey: MainWindowAppearance.userDefaultsKey)
         NotificationCenter.default.post(name: MainWindowAppearance.didChangeNotification, object: nil)   // 主窗口、问 AI 面板一起换
@@ -3918,333 +2380,270 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         UserDefaults.standard.set(mode.rawValue, forKey: OverlayControlsMode.userDefaultsKey)
     }
 
-    @objc private func asrVersionChanged(_ sender: VPSegmentedControl) {
-        let version = Self.asrVersion(forSegment: sender.selectedSegment)
-        config.save(values: ["bigasr_version": version.rawValue])
+    private func asrProviderSelected(_ value: String) {
+        let current = CloudASRTranscriber().currentVersion()
+        switch value {
+        case "bailian": config.save(values: ["bigasr_version": "bailian"])
+        // 切回来时保留之前在这家选过的版本
+        case "azure": config.save(value: current.provider == .azure ? current.rawValue : "azure_openai", forKey: "bigasr_version")
+        default: config.save(values: ["bigasr_version": (current.provider == .volcano ? current : .turbo).rawValue])
+        }
+        invalidate(.model, .home)
     }
 
-    @objc private func asrProviderChanged(_ sender: VPSegmentedControl) {
-        let provider: CloudASRTranscriber.ASRProvider = sender.selectedSegment == 2 ? .azure : (sender.selectedSegment == 1 ? .bailian : .volcano)
+    private func asrProviderValue(_ provider: CloudASRTranscriber.ASRProvider) -> String {
+        switch provider {
+        case .volcano: return "volcano"
+        case .bailian: return "bailian"
+        case .azure: return "azure"
+        }
+    }
+
+    private func makeRecognitionSection() -> NSView {
+        let asr = CloudASRTranscriber()
+        let provider = asr.currentVersion().provider
+        let picker = VPDropdown(label: "语音识别服务商", items: [
+            .init(value: "volcano", title: "火山引擎（豆包）"), .init(value: "bailian", title: "阿里云百炼"), .init(value: "azure", title: "Azure"),
+        ], selectedValue: asrProviderValue(provider))
+        picker.onSelect = { [weak self] in self?.asrProviderSelected($0) }
+
+        var rows = [Form.field("服务商", control: picker)]
+        let footer: String
+        let link: (String, String)
         switch provider {
         case .volcano:
-            // 回到火山：之前若就是火山某档则保留，否则用极速版
-            let cur = CloudASRTranscriber().currentVersion()
-            let v: CloudASRTranscriber.ASRVersion = (cur.provider == .volcano) ? cur : .turbo
-            config.save(values: ["bigasr_version": v.rawValue])
+            let field = makeKeyField("bigasr_api_key", label: "豆包语音识别 API Key")
+            bigASRAPIKeyField = field
+            rows.append(Form.field("API Key", control: field))
+            rows.append(makeChoiceRow("识别版本", key: "bigasr_version",
+                                      choices: [("极速版（推荐）", "turbo"), ("标准版", "standard"), ("2.0", "v2")],
+                                      current: asr.currentVersion().rawValue))
+            footer = "三个版本速度接近，各送 20 小时免费额度（半年有效），用完可以换下一个。"
+            link = ("获取 API Key", AppLinks.apiKeyGuideURL)
         case .bailian:
-            config.save(values: ["bigasr_version": "bailian"])
+            let field = makeKeyField("dashscope_api_key", label: "DashScope API Key")
+            dashscopeAPIKeyField = field
+            rows.append(Form.field("DashScope API Key", control: field))
+            footer = "只支持 5 分钟以内的录音，更长的内容请用火山引擎 2.0。送 10 小时免费额度（90 天有效），用完会自动扣费，建议在控制台开启「用完即停」。"
+            link = ("获取 API Key", "https://bailian.console.aliyun.com/")
         case .azure:
-            let current = CloudASRTranscriber().currentVersion()
-            config.save(value: current.provider == .azure ? current.rawValue : "azure_openai", forKey: "bigasr_version")
+            rows.append(makeChoiceRow("识别方式", key: "bigasr_version", choices: [
+                ("GPT 文件转写", "azure_openai"), ("Speech Fast", "azure_speech"), ("MAI-Transcribe-2（预览）", "azure_mai"),
+            ], current: asr.currentVersion().rawValue))
+            footer = "录音直接发到你的 Azure 资源；缺少配置或调用失败时，不会改用其他服务商。"
+            link = ("打开 Azure AI Foundry", "https://ai.azure.com/")
         }
-        refreshASRFields(for: provider)
-        // 识别服务商变了，优化卡片可能要在「填框」和「已复用」之间切换，刷新一下
-        if let seg = polishProviderControl {
-            refreshPolishKeyField(for: polishProvider(forSegment: seg.selectedSegment))
-        }
+        let test = makeTestRow("asr", configured: asr.isConfigured(), link: link, action: #selector(testRecognitionConnection))
+        asrTestButton = test.button
+        asrTestResultLabel = test.result
+        return Form.section("语音识别", rows: rows + [test.row], footer: footer)
     }
 
-    /// 按服务商刷新识别卡片的动态区（Key + 版本/模型），与「语音优化」同一范式。
-    private func refreshASRFields(for provider: CloudASRTranscriber.ASRProvider) {
-        guard let container = asrKeyContainer else { return }
-        container.arrangedSubviews.forEach { $0.removeFromSuperview() }
-
-        switch provider {
-        case .volcano:
-            let keyField = makeSecureField(config.string(forKey: "bigasr_api_key"))
-            keyField.delegate = self
-            bigASRAPIKeyField = keyField
-            let keyRow = makeFieldRow(label: "API Key", control: keyField, placeholder: "请输入豆包 API Key")
-            container.addArrangedSubview(keyRow)
-            keyRow.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
-
-            let versionLabel = label("识别版本", size: 12.5, weight: .medium, color: theme.text2)
-            let versionSeg = VPSegmentedControl(
-                labels: ["极速版", "标准版", "2.0"],
-                trackBg: theme.cardAlt, trackBorder: theme.sep,
-                selBg: theme.segSelBg, selBorder: theme.sep,
-                selText: theme.text, normalText: theme.text2,
-                target: self, action: #selector(asrVersionChanged(_:)))
-            versionSeg.selectedSegment = Self.asrVersionSegmentIndex(for: CloudASRTranscriber().currentVersion())
-            asrVersionControl = versionSeg
-            let versionHint = label("极速版略快最稳，三种速度差不多。每个版本送 20 小时免费额度（半年有效），用完可切到下一个。", size: 11.5, weight: .regular, color: theme.text3)
-            versionHint.maximumNumberOfLines = 0
-            let versionRow = NSStackView()
-            versionRow.orientation = .vertical
-            versionRow.alignment = .leading
-            versionRow.spacing = 5
-            versionRow.addArrangedSubview(versionLabel)
-            versionRow.addArrangedSubview(versionSeg)
-            versionRow.addArrangedSubview(versionHint)
-            container.addArrangedSubview(versionRow)
-            versionRow.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
-            versionSeg.widthAnchor.constraint(equalTo: versionRow.widthAnchor).isActive = true
-
-            asrGetKeyButton?.identifier = NSUserInterfaceItemIdentifier(AppLinks.apiKeyGuideURL)
-
-        case .azure:
-            let modes = makeAzureChoice(key: "bigasr_version", choices: [
-                ("GPT 文件转写", "azure_openai"), ("Speech Fast", "azure_speech"), ("MAI-Transcribe-2（预览）", "azure_mai")], defaultValue: "azure_openai")
-            container.addArrangedSubview(modes)
-            modes.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
-            let hint = label("使用下方 Azure 连接配置。音频直连所选资源；配置缺失或调用失败不会切换到其他服务商。", size: 12, weight: .regular, color: theme.text3)
-            hint.maximumNumberOfLines = 0
-            container.addArrangedSubview(hint)
-            hint.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
-            asrGetKeyButton?.identifier = NSUserInterfaceItemIdentifier("https://ai.azure.com/")
-        case .bailian:
-            let keyField = makeSecureField(config.string(forKey: "dashscope_api_key"))
-            keyField.delegate = self
-            bailianKeyField = keyField
-            let keyRow = makeFieldRow(label: "DashScope API Key", control: keyField, placeholder: "请输入 DashScope API Key")
-            container.addArrangedSubview(keyRow)
-            keyRow.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
-
-            let modelHint = label("qwen3-asr-flash 同步快、效果好，但仅支持 5 分钟以内的短音频——录长内容请改用「火山引擎」的 2.0。送 10 小时免费额度（90 天有效，用完会自动扣费，建议去控制台开「用完即停」）。和「语音优化」的通义千问共用一个 Key。", size: 11.5, weight: .regular, color: theme.text3)
-            modelHint.maximumNumberOfLines = 0
-            container.addArrangedSubview(modelHint)
-            modelHint.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
-
-            asrGetKeyButton?.identifier = NSUserInterfaceItemIdentifier("https://bailian.console.aliyun.com/")
+    /// 左边写测试结果，右边是「获取密钥」和「测试连接」。
+    private func makeTestRow(_ scope: String, configured: Bool, link: (title: String, url: String)?,
+                             action: Selector) -> (row: NSView, button: VPButton, result: NSTextField) {
+        let button = VPButton(title: "测试连接", target: self, action: action)
+        let result = Form.note("")
+        if configured, let record = connectionChecks.record(for: scope, fingerprint: connectionFingerprint(scope)) {
+            setTestResult(result, ok: record.succeeded, text: connectionStatus(scope).description, announces: false)
+        } else {
+            result.stringValue = configured ? "还没有测试过连接" : "填好上面的信息后，测试一下连接"
         }
+        let controls = [link.map { makeLinkButton(title: $0.title, urlString: $0.url) }, button].compactMap { $0 }
+        return (Form.row(content: result, control: Form.hstack(controls, spacing: 14)), button, result)
     }
 
-    private static func asrProviderSegmentIndex(for provider: CloudASRTranscriber.ASRProvider) -> Int {
-        switch provider {
-        case .volcano: return 0
-        case .bailian: return 1
-        case .azure: return 2
-        }
-    }
-
-    private static func asrVersionSegmentIndex(for version: CloudASRTranscriber.ASRVersion) -> Int {
-        switch version {
-        case .turbo: return 0
-        case .standard: return 1
-        case .v2: return 2
-        case .bailian, .azureOpenAI, .azureSpeech, .azureMAI: return 0
-        }
-    }
-
-    private static func asrVersion(forSegment index: Int) -> CloudASRTranscriber.ASRVersion {
-        switch index {
-        case 1: return .standard
-        case 2: return .v2
-        default: return .turbo
-        }
+    private func makeKeyField(_ key: String, label: String) -> NSSecureTextField {
+        let field = makeSecureField(config.string(forKey: key))
+        field.placeholderString = "粘贴 API Key"
+        field.delegate = self
+        field.setAccessibilityLabel(label)
+        return field
     }
 
     // MARK: - Page: Model
 
     private func buildModel(into stack: NSStackView) {
-        stack.addArrangedSubview(pageHeader(
-            eyebrow: "TYPCHO / 模型", title: "模型设置",
-            sub: "用你自己的 API。语音直连你选的服务商，没有中间商；历史记录只存在你本机。"))
-        stack.setCustomSpacing(18, after: stack.arrangedSubviews.last!)
+        // 输入框随页面重建；先清掉旧引用，保存时才不会把上一版页面里的旧内容写回去
+        azureFields.removeAll()
+        (bigASRAPIKeyField, dashscopeAPIKeyField, arkAPIKeyField, geminiAPIKeyField) = (nil, nil, nil, nil)
+        (asrTestButton, polishTestButton, asrTestResultLabel, polishTestResultLabel) = (nil, nil, nil, nil)
 
-        // Prepare field instances fresh from config（secret 经 string 路由钥匙串）
-        dashscopeAPIKeyField = makeSecureField(config.string(forKey: "dashscope_api_key"))
-        arkAPIKeyField = makeSecureField(config.string(forKey: "ark_api_key"))
-        geminiAPIKeyField = makeSecureField(config.string(forKey: "gemini_api_key"))
-        // bigASRAPIKeyField / bailianKeyField 由识别卡片按服务商动态创建（refreshASRFields）
-        // Persist edits as soon as a field loses focus ("改动即时保存")
-        for field in [dashscopeAPIKeyField, arkAPIKeyField, geminiAPIKeyField] {
-            field?.delegate = self
-        }
-
-        // 首次/未配置时，顶部一句明确的「最后一步」引导（会员、试用中都不用填 Key，不催）
+        // 会员、试用中都不用填 Key，不催
         if !CloudASRTranscriber().isConfigured() && !LicenseManager.shared.hasActiveMembership() && !TrialManager.shared.isInTrial {
-            let callout = makeFirstRunCallout()
-            stack.addArrangedSubview(callout)
-            stack.setCustomSpacing(14, after: callout)
+            stack.addArrangedSubview(Form.section(rows: [
+                Form.row(symbol: Form.symbol("key", color: theme.accent), "填好 API Key 就能开始用",
+                         detail: "不知道怎么选时，识别用火山引擎，整理用阿里云百炼。",
+                         control: makeLinkButton(title: "查看图文教程", urlString: AppLinks.apiKeyGuideURL)),
+            ]))
         }
-
         // 会员期间走哪条通道：选择权交给用户（有人为了隐私就是要用自己的 Key）
         if LicenseManager.shared.isMember, !LicenseManager.shared.isMemberExpired(), TrialManager.shared.isTrialAvailable {
-            let routeCard = makeMemberRouteCard()
-            stack.addArrangedSubview(routeCard)
-            stack.setCustomSpacing(14, after: routeCard)
+            let on = HostedRoute.memberFirst
+            stack.addArrangedSubview(Form.section(rows: [
+                Form.row("优先使用会员服务",
+                         detail: on ? "识别、整理和问 AI 都用会员服务，下面填的 Key 先留着不用。"
+                                    : "优先用你自己的 Key，内容直接发给服务商；没填 Key 的项目才用会员服务。",
+                         control: VPToggle(label: "优先使用会员服务", isOn: on, target: self, action: #selector(memberRouteChanged(_:)))),
+            ]))
         }
-
-        // Tutorial banner
-        let tutorial = makeTutorialBanner()
-        stack.addArrangedSubview(tutorial)
-        stack.setCustomSpacing(12, after: tutorial)
-
-        // 推荐组合横幅：新用户不知道怎么搭时照抄即可（样式与教程横幅同款，墨黑小标签突出）
-        let combo = makeRecommendedComboBanner()
-        stack.addArrangedSubview(combo)
-        stack.setCustomSpacing(20, after: combo)
-
-        // ① 语音识别 + ② 语音优化：左右并列，体现"识别 → 优化"的顺序，也填满横向空间。
-        // 每张卡片外套一层"卡片 + 底部弹性占位"，矮卡被拉高时多余高度由占位吸收，内容不被撑开。
-        let columns = NSStackView()
-        columns.orientation = .horizontal
-        columns.alignment = .top
-        columns.distribution = .fillEqually
-        columns.spacing = 16
-        let recCard = makeRecognitionCard()
-        let polCard = makePolishCard()
-        columns.addArrangedSubview(recCard)
-        columns.addArrangedSubview(polCard)
-        recCard.heightAnchor.constraint(equalTo: polCard.heightAnchor).isActive = true   // 两卡片等高、底部对齐
-        stack.addArrangedSubview(columns)
-        stack.addArrangedSubview(makeAzureConfigurationCard())
+        stack.addArrangedSubview(makeRecognitionSection())
+        stack.addArrangedSubview(makePolishSection())
+        makeAzureSections().forEach(stack.addArrangedSubview)
     }
 
-    // Azure connections are shared by the recognition and text cards, so there is
-    // only one editor for each secret. Author: Zeno Ren.
-    private func makeAzureConfigurationCard() -> NSView {
-        azureFields.removeAll()
-        let card = makeCard()
-        let inner = NSStackView()
-        inner.orientation = .vertical
-        inner.alignment = .leading
-        inner.spacing = 10
-        inner.edgeInsets = NSEdgeInsets(top: 18, left: 18, bottom: 18, right: 18)
-        func add(_ view: NSView) {
-            inner.addArrangedSubview(view)
-            view.widthAnchor.constraint(equalTo: inner.widthAnchor, constant: -36).isActive = true
+    /// Azure 的连接信息由识别和整理共用，所以每个密钥只有一处可填；没有用到 Azure 时整块不显示。
+    private func makeAzureSections() -> [NSView] {
+        let version = CloudASRTranscriber().currentVersion()
+        let polishes = polishProvider == "azure_openai"
+        let transcribes = version == .azureOpenAI
+        let speech = version == .azureSpeech || version == .azureMAI
+        guard polishes || transcribes || speech else { return [] }
+        let authMode = config.string(forKey: "azure_auth_mode") ?? "api_key"
+        let usesKey = authMode == "api_key"
+        var sections = [makeAzureLoginSection(authMode)]
+
+        if polishes || transcribes {
+            var rows = [makeAzureField("资源地址", key: "azure_openai_endpoint", placeholder: "https://资源名.openai.azure.com")]
+            if usesKey { rows.append(makeAzureField("API Key", key: "azure_openai_api_key", placeholder: "粘贴 API Key", secret: true)) }
+            if transcribes { rows.append(makeAzureField("转写部署", key: "azure_openai_transcription_deployment", placeholder: "gpt-transcribe 等转写模型的部署名称")) }
+            sections.append(Form.section("Azure OpenAI", rows: rows))
         }
-        add(label("Azure 连接", size: 15, weight: .semibold, color: theme.text))
-        let description = label("上方选择 Azure 后生效。Key 仅存本机钥匙串；修改后自动保存。部署名称请填写 Azure 中实际创建的名称。", size: 12, weight: .regular, color: theme.text3)
-        description.maximumNumberOfLines = 0
-        add(description)
-        add(makeAzureChoiceRow("认证方式", key: "azure_auth_mode", choices: [("API Key", "api_key"), ("Microsoft Entra ID · 复用本机 az login", "azure_cli"), ("Microsoft Entra ID · App Registration 登录", "entra_device")], defaultValue: "api_key"))
-        let authMode = config.string(forKey: "azure_auth_mode")
-        let usesEntra = authMode == "azure_cli" || authMode == "entra_device"
-        if authMode == "entra_device" {
-            add(makeAzureField("租户 ID", key: "azure_tenant_id", placeholder: "目录（租户）ID 或域名，例如 contoso.onmicrosoft.com"))
-            add(makeAzureField("Client ID", key: "azure_client_id", placeholder: "App Registration 的应用程序（客户端）ID"))
-            let row = NSStackView()
-            row.orientation = .horizontal; row.spacing = 10
-            let signedIn = EntraDeviceCodeTokenProvider.shared(config: config).isSignedIn
-            row.addArrangedSubview(VPButton(title: signedIn ? "重新登录" : "登录 Microsoft", style: .secondary, size: .regular, theme: theme, target: self, action: #selector(signInEntra(_:))))
-            if signedIn { row.addArrangedSubview(VPButton(title: "退出登录", style: .secondary, size: .regular, theme: theme, target: self, action: #selector(signOutEntra(_:)))) }
-            let status = label(signedIn ? "已登录" : "未登录", size: 12, weight: .regular, color: theme.text3)
-            status.maximumNumberOfLines = 0
-            azureEntraStatus = status
-            row.addArrangedSubview(status)
-            add(row)
-            let entraNote = label("App Registration 需在「身份验证」中开启「允许公共客户端流」。登录后刷新令牌仅存本机钥匙串。资源须使用自定义子域名地址，账号需有 Cognitive Services OpenAI User / Speech User 角色。", size: 11.5, weight: .regular, color: theme.text3)
-            entraNote.maximumNumberOfLines = 0
-            add(entraNote)
-        } else if usesEntra {
-            add(makeAzureLoginRow())
+        if speech {
+            var rows = [makeAzureField("资源地址", key: "azure_speech_endpoint", placeholder: "https://资源名.cognitiveservices.azure.com")]
+            if usesKey { rows.append(makeAzureField("API Key", key: "azure_speech_api_key", placeholder: "粘贴 API Key", secret: true)) }
+            sections.append(Form.section("Azure Speech", rows: rows))
+        }
+
+        var advanced: [NSView] = []
+        if polishes {
+            if listsAzureDeployments {
+                advanced.append(makeAzureField("手动填写整理部署", key: "azure_openai_deployment", placeholder: "上面的列表里没有时填写"))
+                advanced.append(makeAzureFamilyRow())
+            }
+            advanced.append(makeAzureField("问答部署", key: "azure_openai_ask_deployment", placeholder: "留空时和文字整理相同"))
+            advanced.append(makeChoiceRow("问答模型类型", key: "azure_openai_ask_model_family",
+                                          choices: [("和文字整理相同", ""), ("普通模型", "standard"), ("推理模型", "reasoning")]))
+            let result = Form.note("问答不会联网搜索")
+            azureAskTestResult = result
+            advanced.append(Form.row(content: result, control: VPButton(title: "测试问答部署", target: self, action: #selector(testAzureAskConnection(_:)))))
+        }
+        if speech {
+            advanced.append(makeAzureField("语言提示", key: "azure_speech_locale", placeholder: version == .azureMAI ? "中英混说留空，或填 zh" : "中英混说留空，或填 zh-CN"))
+            if version == .azureMAI {
+                advanced.append(makeChoiceRow("MAI 转写风格", key: "azure_speech_style",
+                                              choices: [("逐字保留（推荐）", "verbatim"), ("清理口头语（预览）", "clean")],
+                                              detail: "口头语由文字整理清理。"))
+            }
+        }
+        if version.azureKind?.backup != nil {
+            let failover = VPToggle(label: "识别失败时自动换备用", isOn: config.bool(forKey: "azure_asr_failover_enabled", defaultValue: true),
+                                    target: self, action: #selector(azureFailoverChanged(_:)))
+            advanced.append(Form.row("识别失败时自动换备用", detail: "MAI 和 Speech Fast 互为备用。可能多等一会儿、多用一些额度，历史记录会写明实际用的模型。", control: failover))
+            advanced.append(Form.row("备用识别", control: VPButton(title: "测试备用识别", target: self, action: #selector(testAzureBackupConnection(_:)))))
+        }
+        if !advanced.isEmpty {
+            let row = DisclosureRow("高级选项", expanded: azureAdvancedExpanded, content: Form.rows(advanced, leadingSeparator: true)) { [weak self] in
+                self?.azureAdvancedExpanded = $0
+            }
+            sections.append(Form.section(rows: [row], footer: "测试连接会发送一小段测试文字或静音，产生少量用量。"))
+        }
+        return sections
+    }
+
+    private func makeAzureLoginSection(_ authMode: String) -> NSView {
+        var rows = [makeChoiceRow("登录方式", key: "azure_auth_mode", choices: [
+            ("API Key", "api_key"), ("本机 az 登录", "azure_cli"), ("App Registration", "entra_device"),
+        ], defaultValue: "api_key")]
+        var footer = "密钥只存在这台 Mac 的钥匙串里，修改后自动保存。"
+        if authMode == "azure_cli" {
+            rows.append(makeAzureLoginRow())
             // A typed tenant still wins over the login above, so keep it visible while it is set.
             if config.string(forKey: "azure_tenant_id") != nil {
-                add(makeAzureField("租户 ID（手动指定，优先于上面的登录）", key: "azure_tenant_id", placeholder: "清空后使用上面选择的登录"))
+                rows.append(makeAzureField("租户 ID", key: "azure_tenant_id", placeholder: "清空后使用上面选择的登录", detail: "手动指定，优先于上面的登录。"))
             }
-            let entraNote = label("需先在终端执行 az login。首次成功后会记住资源所在的登录，之后在终端切换租户或订阅不影响听写。资源须使用自定义子域名地址，且登录账号需有 Cognitive Services OpenAI User / Speech User 角色。令牌仅缓存在内存中。", size: 11.5, weight: .regular, color: theme.text3)
-            entraNote.maximumNumberOfLines = 0
-            add(entraNote)
+            footer = "先在终端运行 az login。第一次成功后会记住这个登录，之后在终端切换租户或订阅都不影响听写。账号需要有 Cognitive Services OpenAI User 或 Speech User 角色，资源地址要用自定义子域名。"
+        } else if authMode == "entra_device" {
+            rows.append(makeAzureField("租户 ID", key: "azure_tenant_id", placeholder: "租户 ID 或域名"))
+            rows.append(makeAzureField("客户端 ID", key: "azure_client_id", placeholder: "应用程序（客户端）ID"))
+            let signedIn = EntraDeviceCodeTokenProvider.shared(config: config).isSignedIn
+            let status = Form.note(signedIn ? "已登录" : "还没有登录")
+            azureEntraStatus = status
+            var buttons = [VPButton(title: signedIn ? "重新登录" : "登录 Microsoft", target: self, action: #selector(signInEntra(_:)))]
+            if signedIn { buttons.insert(VPButton(title: "退出登录", target: self, action: #selector(signOutEntra(_:))), at: 0) }
+            rows.append(Form.row(content: status, control: Form.hstack(buttons)))
+            footer = "应用注册里要打开「允许公共客户端流」。账号需要有 Cognitive Services OpenAI User 或 Speech User 角色，资源地址要用自定义子域名。登录信息只存在这台 Mac 的钥匙串里。"
         }
-        add(label("Azure OpenAI · 文本与 GPT 转写共用资源", size: 13, weight: .medium, color: theme.text))
-        add(makeAzureField("资源地址", key: "azure_openai_endpoint", placeholder: "https://资源名.openai.azure.com"))
-        if !usesEntra { add(makeAzureField("API Key", key: "azure_openai_api_key", placeholder: "Azure OpenAI Key", secret: true)) }
-        add(makeAzureField("整理／翻译部署", key: "azure_openai_deployment", placeholder: "例如 my-polisher（实际部署名称）"))
-        add(makeAzureChoiceRow("整理模型类型", key: "azure_openai_model_family", choices: [("普通模型（如 GPT-4.1-mini）", "standard"), ("推理模型（如 GPT-5 系列）", "reasoning")], defaultValue: "standard"))
-        add(makeAzureField("问答部署（可选）", key: "azure_openai_ask_deployment", placeholder: "留空沿用整理部署"))
-        add(makeAzureChoiceRow("问答模型类型", key: "azure_openai_ask_model_family", choices: [("沿用整理类型", ""), ("普通模型", "standard"), ("推理模型", "reasoning")], defaultValue: ""))
-        add(makeAzureField("GPT 转写部署", key: "azure_openai_transcription_deployment", placeholder: "gpt-transcribe 或 GPT-4o 转写模型的部署名称"))
-        let askRow = NSStackView()
-        askRow.orientation = .horizontal; askRow.spacing = 10
-        askRow.addArrangedSubview(VPButton(title: "▷ 测试问答部署", style: .secondary, size: .regular, theme: theme, target: self, action: #selector(testAzureAskConnection(_:))))
-        let result = label("问答不联网搜索", size: 12, weight: .regular, color: theme.text3)
-        azureAskTestResult = result
-        askRow.addArrangedSubview(result)
-        add(askRow)
-        add(label("Azure Speech · Fast 与 MAI 共用资源", size: 13, weight: .medium, color: theme.text))
-        add(makeAzureField("资源地址", key: "azure_speech_endpoint", placeholder: "https://资源名.cognitiveservices.azure.com"))
-        if !usesEntra { add(makeAzureField("API Key", key: "azure_speech_api_key", placeholder: "Azure Speech Key", secret: true)) }
-        add(makeAzureField("语言提示（可选）", key: "azure_speech_locale", placeholder: "中英混说留空；MAI 示例 zh，Fast 示例 zh-CN"))
-        add(makeAzureChoiceRow("MAI 转写风格", key: "azure_speech_style", choices: [("逐字保留（推荐，口头语由语音优化清理）", "verbatim"), ("清理口头语（预览，需服务端支持）", "clean")], defaultValue: "verbatim"))
-        add(makeAzureChoiceRow("Azure 识别自动恢复", key: "azure_asr_failover_enabled", choices: [("开启 · MAI 与 Speech Fast 互为备用", "true"), ("关闭 · 仅使用所选识别方式", "false")], defaultValue: "true"))
-        let recoveryNote = label("所选识别方式优先。模型异常或超时会自动使用备用；MAI 风格不兼容时先恢复逐字模式。切换可能增加等待和用量，历史记录会标明实际模型。共用资源的权限、限流及网络故障不会自动切换。", size: 11.5, weight: .regular, color: theme.text3)
-        recoveryNote.maximumNumberOfLines = 0
-        add(recoveryNote)
-        let backupTest = VPButton(title: "▷ 测试备用识别", style: .secondary, size: .small, theme: theme,
-                                  target: self, action: #selector(testAzureBackupConnection(_:)))
-        backupTest.isEnabled = CloudASRTranscriber().currentVersion().azureKind?.backup != nil
-        add(backupTest)
-        let note = label("MAI-Transcribe-2 为预览版，需要受支持区域的 Speech 资源。测试连接会发送简短测试文本或静音音频，并产生少量用量。Author: Zeno Ren", size: 11.5, weight: .regular, color: theme.text3)
-        note.maximumNumberOfLines = 0
-        add(note)
-        mount(inner, in: card)
-        return card
+        return Form.section("Azure 登录", rows: rows, footer: footer)
     }
 
-    private func makeAzureField(_ title: String, key: String, placeholder: String, secret: Bool = false) -> NSView {
-        let field: NSTextField = secret ? makeSecureField(config.string(forKey: key)) : NSTextField(string: config.string(forKey: key) ?? "")
+    @objc private func azureFailoverChanged(_ sender: VPToggle) {
+        config.save(value: sender.isOn ? "true" : "false", forKey: "azure_asr_failover_enabled")
+    }
+
+    private func makeAzureField(_ title: String, key: String, placeholder: String, secret: Bool = false, detail: String? = nil) -> NSView {
+        let field: NSTextField = secret ? makeSecureField(config.string(forKey: key)) : makeTextField(config.string(forKey: key))
         field.identifier = NSUserInterfaceItemIdentifier("azure:" + key)
+        field.placeholderString = placeholder
         field.delegate = self
         field.setAccessibilityLabel(title)
         azureFields[key] = field
-        return makeFieldRow(label: title, control: field, placeholder: placeholder)
+        return Form.field(title, detail: detail, control: field)
     }
 
-    private func makeAzureChoice(key: String, choices: [(String, String)], defaultValue: String) -> NSPopUpButton {
-        let control = NSPopUpButton(frame: .zero, pullsDown: false)
-        control.translatesAutoresizingMaskIntoConstraints = false
-        control.identifier = NSUserInterfaceItemIdentifier(key)
-        for (title, value) in choices { control.addItem(withTitle: title); control.lastItem?.representedObject = value }
-        let current = config.string(forKey: key) ?? defaultValue
-        control.selectItem(at: choices.firstIndex { $0.1 == current } ?? 0)
-        control.target = self; control.action = #selector(azureChoiceChanged(_:))
-        control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)   // 长标题截断，不撑宽卡片
-        return control
+    private func makeAzureFamilyRow() -> NSView {
+        makeChoiceRow("模型类型", key: "azure_openai_model_family",
+                      choices: [("普通模型（如 GPT-4.1-mini）", "standard"), ("推理模型（如 GPT-5 系列）", "reasoning")], defaultValue: "standard")
     }
 
-    private func makeAzureChoiceRow(_ title: String, key: String, choices: [(String, String)], defaultValue: String) -> NSView {
-        let control = makeAzureChoice(key: key, choices: choices, defaultValue: defaultValue)
-        control.setAccessibilityLabel(title)
-        let row = NSStackView()
-        row.orientation = .vertical; row.alignment = .leading; row.spacing = 4
-        row.addArrangedSubview(label(title, size: 12.5, weight: .medium, color: theme.text2))
-        row.addArrangedSubview(control)
-        control.widthAnchor.constraint(equalTo: row.widthAnchor).isActive = true
-        return row
+    /// 一行选择题：选中后写进配置。choices 是（显示文字，配置值）。
+    private func makeChoiceRow(_ title: String, key: String, choices: [(String, String)], defaultValue: String = "",
+                               current: String? = nil, detail: String? = nil) -> NSView {
+        Form.field(title, detail: detail, control: makeChoice(title, key: key, choices: choices, current: current ?? config.string(forKey: key) ?? defaultValue))
+    }
+
+    private func makeChoice(_ title: String, key: String, choices: [(String, String)], current: String) -> VPDropdown {
+        let popup = VPDropdown(label: title, items: choices.map { .init(value: $0.1, title: $0.0) }, selectedValue: current)
+        popup.onSelect = { [weak self] in self?.modelChoiceChanged(key, $0) }
+        return popup
     }
 
     /// The accounts and tenants already signed in to `az`; nothing is requested from Azure to list them.
     private func makeAzureLoginRow() -> NSView {
         let key = "azure_cli_subscription"
         func choices(_ accounts: [AzureCLIAccount]?) -> [(String, String)] {
-            var items = [("自动 · 用 az 当前登录，成功后记住", "")]
+            var items = [("自动（成功后记住）", "")]
             items += (accounts ?? []).map { ($0.title + ($0.isCurrent ? "（az 当前登录）" : ""), $0.subscription) }
             if let saved = config.string(forKey: key), !items.contains(where: { $0.1 == saved }) {
                 items.append((accounts == nil ? "已记住的登录（正在读取名称…）" : "已记住的登录（本机 az 中未找到）", saved))
             }
             return items
         }
-        let row = makeAzureChoiceRow("使用的登录", key: key, choices: choices(azureCLIAccounts), defaultValue: "")
-        let control = (row as? NSStackView)?.arrangedSubviews.compactMap { $0 as? NSPopUpButton }.first
         let selected = config.string(forKey: key)
-        DispatchQueue.global(qos: .userInitiated).async { [weak self, weak control] in
+        let popup = makeChoice("使用的登录", key: key, choices: choices(azureCLIAccounts), current: selected ?? "")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, weak popup] in
             let accounts = AzureCLIAccount.list(selected: selected)
             DispatchQueue.main.async {
-                guard let self, let control else { return }
+                guard let self, let popup else { return }
                 self.azureCLIAccounts = accounts
-                control.removeAllItems()
-                for (title, value) in choices(accounts) {
-                    // addItem(withTitle:) would drop an earlier entry that has the same title.
-                    let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-                    item.representedObject = value
-                    control.menu?.addItem(item)
-                }
-                let current = self.config.string(forKey: key) ?? ""
-                control.selectItem(at: max(0, control.itemArray.firstIndex { $0.representedObject as? String == current } ?? 0))
+                popup.setItems(choices(accounts).map { .init(value: $0.1, title: $0.0) }, selectedValue: self.config.string(forKey: key) ?? "")
             }
         }
-        return row
+        return Form.field("使用的登录", control: popup)
+    }
+
+    /// 列出部署要用 az 登录；其他登录方式只能手动填写部署名。
+    private var listsAzureDeployments: Bool {
+        config.string(forKey: "azure_auth_mode") == "azure_cli" && config.string(forKey: "azure_openai_endpoint") != nil
     }
 
     /// 直接从当前 Azure 资源里选部署。只读列表，不发送文字，也不产生用量。
     private func makeAzureDeploymentRow() -> NSView {
-        let row = makeAzureChoiceRow("整理模型（你的 Azure 部署）", key: "azure_openai_deployment", choices: azureDeploymentChoices(), defaultValue: "")
-        azureDeploymentControl = (row as? NSStackView)?.arrangedSubviews.compactMap { $0 as? NSPopUpButton }.first
+        let popup = makeChoice("模型部署", key: "azure_openai_deployment", choices: azureDeploymentChoices(),
+                               current: config.string(forKey: "azure_openai_deployment") ?? "")
+        azureDeploymentControl = popup
         loadAzureDeployments()
-        return row
+        return Form.field("模型部署", control: popup)
     }
 
     private var azureDeploymentsKey: String {
@@ -4255,7 +2654,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let current = config.string(forKey: "azure_openai_deployment") ?? ""
         let shown = current.isEmpty ? "尚未选择" : current
         guard let loaded = azureDeployments, loaded.key == azureDeploymentsKey else { return [(shown + "（正在读取其他部署…）", current)] }
-        guard let list = loaded.list else { return [(shown + "（没读到部署列表，可在下方手动填写）", current)] }
+        guard let list = loaded.list else { return [(shown + "（没读到列表，可在「高级选项」里填写）", current)] }
         let choices = list.map { ($0.title, $0.name) }
         return choices.contains { $0.1 == current } ? choices : [(shown + (current.isEmpty ? "" : "（不在列表中）"), current)] + choices
     }
@@ -4272,20 +2671,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
                 self.azureDeploymentsLoading = nil
                 self.azureDeployments = (key, list)
                 guard let control = self.azureDeploymentControl, self.azureDeploymentsKey == key else { return }
-                control.removeAllItems()
-                for (title, value) in self.azureDeploymentChoices() {
-                    let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-                    item.representedObject = value
-                    control.menu?.addItem(item)
-                }
-                let current = self.config.string(forKey: "azure_openai_deployment") ?? ""
-                control.selectItem(at: max(0, control.itemArray.firstIndex { $0.representedObject as? String == current } ?? 0))
+                control.setItems(self.azureDeploymentChoices().map { .init(value: $0.1, title: $0.0) },
+                                 selectedValue: self.config.string(forKey: "azure_openai_deployment") ?? "")
             }
         }
     }
 
-    @objc private func azureChoiceChanged(_ sender: NSPopUpButton) {
-        guard let key = sender.identifier?.rawValue, let value = sender.selectedItem?.representedObject as? String else { return }
+    private func modelChoiceChanged(_ key: String, _ value: String) {
         config.save(value: value, forKey: key)
         if key == "azure_cli_subscription" {
             // Choosing a login replaces a typed tenant, and earlier probes used another identity.
@@ -4294,20 +2686,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
                 config.save(value: "", forKey: "azure_tenant_id")
             }
             connectionChecks.reset()
-            invalidate(.model)
         }
         if key == "azure_openai_deployment" {
-            // 下方的文本框会在失焦时写回配置，先同步；模型类型决定请求参数，跟着部署走。
+            // 「高级选项」里的文本框会在失焦时写回配置，先同步；模型类型决定请求参数，跟着部署走。
             azureFields[key]?.stringValue = value
             if let picked = azureDeployments?.list?.first(where: { $0.name == value }) {
                 config.save(value: picked.family, forKey: "azure_openai_model_family")
             }
-            DispatchQueue.main.async { [weak self] in self?.invalidate(.model) }
         }
-        asrTestResultLabel?.stringValue = ""
-        polishTestResultLabel?.stringValue = ""
         invalidate(.home)
-        if key == "bigasr_version" || key == "azure_auth_mode" { invalidate(.model) }
+        // 其余选项不影响页面上有哪些行，也不影响已测试的连接，页面保持原样
+        if key != PolishStyle.configKey && key != "azure_openai_ask_model_family" { invalidate(.model) }
     }
 
     @objc private func signInEntra(_ sender: NSButton) {
@@ -4351,9 +2740,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
                 let succeeded: Bool
                 if case .success = result { succeeded = true } else { succeeded = false }
                 guard self.connectionChecks.complete(token, currentFingerprint: self.connectionFingerprint("asrBackup"), succeeded: succeeded) else {
-                    sender.title = "▷ 测试备用识别"; return
+                    sender.title = "测试备用识别"; return
                 }
-                sender.title = succeeded ? "✓ \(kind.displayName) 连接成功" : "▷ 重新测试备用识别"
+                sender.title = succeeded ? "\(kind.displayName) 连接成功" : "重新测试"
                 if case .failure(let error) = result { self.presentHistoryActionResult(success: false, message: error.localizedDescription) }
             }
         }
@@ -4371,7 +2760,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     @objc private func testAzureAskConnection(_ sender: NSButton) {
         guard persistAzureFields() else {
-            setTestResult(azureAskTestResult, ok: false, text: "Key 保存失败，请重试")
+            setTestResult(azureAskTestResult, ok: false, text: "API Key 没有保存成功，请重试")
             return
         }
         let check = connectionChecks.begin(scope: "ask", fingerprint: connectionFingerprint("ask"))
@@ -4385,67 +2774,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
                 if case .success = result { succeeded = true } else { succeeded = false }
                 guard self.completeConnectionCheck(check, scope: "ask", succeeded: succeeded, label: self.azureAskTestResult) else { return }
                 switch result {
-                case .success: self.setTestResult(self.azureAskTestResult, ok: true, text: "✓ 问答部署连接成功 · 不联网搜索")
+                case .success: self.setTestResult(self.azureAskTestResult, ok: true, text: "问答部署连接成功")
                 case .failure(let error): self.setTestResult(self.azureAskTestResult, ok: false, text: Self.shortError(error))
                 }
             }
         }
-    }
-
-    /// 把卡片顶到列顶部：底部加弹性占位吸收多余高度，避免被另一列拉伸而撑开内容。
-    private func wrapTopColumn(_ card: NSView) -> NSView {
-        let col = NSStackView()
-        col.orientation = .vertical
-        col.alignment = .leading
-        col.spacing = 0
-        col.distribution = .fill
-        col.addArrangedSubview(card)
-        let filler = NSView()
-        filler.translatesAutoresizingMaskIntoConstraints = false
-        filler.setContentHuggingPriority(.init(1), for: .vertical)
-        filler.setContentCompressionResistancePriority(.init(1), for: .vertical)
-        col.addArrangedSubview(filler)
-        card.widthAnchor.constraint(equalTo: col.widthAnchor).isActive = true
-        filler.widthAnchor.constraint(equalTo: col.widthAnchor).isActive = true
-        return col
-    }
-
-    /// 会员通道开关：开 = 识别/润色/问 AI 走会员服务，已填的 Key 留着不用；关 = 自己的 Key 优先，没填的项目才走会员。
-    private func makeMemberRouteCard() -> NSView {
-        let card = makeCard()
-        let on = HostedRoute.memberFirst
-        let title = label("优先走会员服务", size: 14, weight: .medium, color: theme.text)
-        let desc = label(on ? "识别、润色和问 AI 都用我们提供的服务，下面填的 Key 先留着不用。关掉则优先用你自己的 Key。"
-                            : "优先用你自己的 Key（内容直连服务商，不经过我们）；没填 Key 的项目才走会员服务。",
-                         size: 12, weight: .regular, color: theme.text3)
-        desc.maximumNumberOfLines = 0
-        let toggle = VPToggle(theme: theme, target: self, action: #selector(memberRouteChanged(_:)))
-        toggle.setOn(on, animated: false)
-        toggle.setAccessibilityLabel("优先走会员服务")
-
-        let textStack = NSStackView()
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 2
-        textStack.addArrangedSubview(title)
-        textStack.addArrangedSubview(desc)
-        textStack.setHuggingPriority(.defaultLow, for: .horizontal)
-
-        let spacer = NSView()
-        spacer.translatesAutoresizingMaskIntoConstraints = false
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.distribution = .fill
-        row.spacing = 16
-        row.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 16, right: 20)
-        row.addArrangedSubview(textStack)
-        row.addArrangedSubview(spacer)
-        row.addArrangedSubview(toggle)
-        mount(row, in: card)
-        return card
     }
 
     @objc private func memberRouteChanged(_ sender: VPToggle) {
@@ -4453,295 +2786,77 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         invalidate(.model, .home)
     }
 
-    private func makeFirstRunCallout() -> NSView {
-        let card = NSView()
-        card.wantsLayer = true
-        card.layer?.cornerRadius = 11
-        card.layer?.setAppearanceBackground(theme.accent.withAlphaComponent(0.12))
-        card.translatesAutoresizingMaskIntoConstraints = false
+    private var polishProvider: String { config.string(forKey: "polish_provider") ?? "qwen" }
 
-        let title = label("⚡ 最后一步", size: 13, weight: .semibold, color: theme.accent)
-        let body = label("填入下面的 API Key，就能开始用了。", size: 12.5, weight: .regular, color: theme.text2)
-        body.maximumNumberOfLines = 0
-
-        let textStack = NSStackView()
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 3
-        textStack.addArrangedSubview(title)
-        textStack.addArrangedSubview(body)
-
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.edgeInsets = NSEdgeInsets(top: 13, left: 16, bottom: 13, right: 16)
-        row.addArrangedSubview(textStack)
-
-        mount(row, in: card)
-        return card
-    }
-
-    /// 「推荐搭配」横幅：墨黑实心小标签 + 加重文字，样式与教程横幅同款卡片。
-    private func makeRecommendedComboBanner() -> NSView {
-        let card = NSView()
-        card.wantsLayer = true
-        card.layer?.cornerRadius = 11
-        card.layer?.borderWidth = 1
-        card.layer?.setAppearanceBorder(theme.accent.withAlphaComponent(0.35))
-        card.layer?.setAppearanceBackground(theme.accentSoft)
-        card.translatesAutoresizingMaskIntoConstraints = false
-
-        // 墨黑实心小标签（同 primary 按钮配色）
-        let chip = NSView()
-        chip.wantsLayer = true
-        chip.layer?.cornerRadius = 6
-        chip.layer?.setAppearanceBackground(theme.accent)
-        chip.translatesAutoresizingMaskIntoConstraints = false
-        let chipLabel = NSTextField(labelWithString: "推荐搭配")
-        chipLabel.font = .systemFont(ofSize: 11.5, weight: .semibold)
-        chipLabel.textColor = theme.onAccent
-        chipLabel.translatesAutoresizingMaskIntoConstraints = false
-        chip.addSubview(chipLabel)
-        NSLayoutConstraint.activate([
-            chipLabel.leadingAnchor.constraint(equalTo: chip.leadingAnchor, constant: 9),
-            chipLabel.trailingAnchor.constraint(equalTo: chip.trailingAnchor, constant: -9),
-            chipLabel.topAnchor.constraint(equalTo: chip.topAnchor, constant: 4),
-            chipLabel.bottomAnchor.constraint(equalTo: chip.bottomAnchor, constant: -4),
-        ])
-
-        let text = label("❶ 识别用「火山引擎（豆包）」 ＋ ❷ 优化用「千问 · 自动选择」，不知道怎么选就按这个来。",
-                         size: 13, weight: .medium, color: theme.text)
-        text.maximumNumberOfLines = 0
-        text.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.distribution = .fill
-        row.spacing = 12
-        row.edgeInsets = NSEdgeInsets(top: 13, left: 16, bottom: 13, right: 16)
-        row.addArrangedSubview(chip)
-        row.addArrangedSubview(text)
-
-        mount(row, in: card)
-        return card
-    }
-
-    private func makeTutorialBanner() -> NSView {
-        let card = NSView()
-        card.wantsLayer = true
-        card.layer?.cornerRadius = 11
-        card.layer?.borderWidth = 1
-        card.layer?.setAppearanceBorder(theme.accent.withAlphaComponent(0.35))
-        card.layer?.setAppearanceBackground(theme.accentSoft)
-        card.translatesAutoresizingMaskIntoConstraints = false
-
-        let text = label("第一次用？跟着图文教程，几分钟拿到火山引擎的 API Key。", size: 13, weight: .regular, color: theme.text2)
-        text.maximumNumberOfLines = 0
-        text.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let linkBtn = makeLinkButton(title: "看教程 →", urlString: AppLinks.apiKeyGuideURL)
-
-        let spacer = NSView()
-        spacer.translatesAutoresizingMaskIntoConstraints = false
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.distribution = .fill
-        row.spacing = 12
-        row.edgeInsets = NSEdgeInsets(top: 13, left: 16, bottom: 13, right: 16)
-        row.addArrangedSubview(text)
-        row.addArrangedSubview(spacer)
-        row.addArrangedSubview(linkBtn)
-
-        mount(row, in: card)
-        return card
-    }
-
-    private func makeRecognitionCard() -> NSView {
-        let card = makeCard()
-
-        let badge = makeSectionBadge("1")
-        let titleLbl = label("语音识别（必填）", size: 15, weight: .semibold, color: theme.text)
-        let headRow = NSStackView()
-        headRow.orientation = .horizontal
-        headRow.alignment = .centerY
-        headRow.spacing = 10
-        headRow.addArrangedSubview(badge)
-        headRow.addArrangedSubview(titleLbl)
-
-        let desc = label("把你说的话转成文字。识别准、支持热词。",
-                          size: 12.5, weight: .regular, color: theme.text3)
-        desc.maximumNumberOfLines = 0
-
-        // 服务商分段：火山引擎 / 百炼(阿里)
-        let providerLabel = label("服务商", size: 12.5, weight: .medium, color: theme.text2)
-        let providerSeg = VPSegmentedControl(
-            labels: ["火山引擎", "百炼", "Azure"],
-            trackBg: theme.cardAlt, trackBorder: theme.sep,
-            selBg: theme.segSelBg, selBorder: theme.sep,
-            selText: theme.text, normalText: theme.text2,
-            target: self, action: #selector(asrProviderChanged(_:)))
-        let asrProviderNow = CloudASRTranscriber().currentVersion().provider
-        providerSeg.selectedSegment = Self.asrProviderSegmentIndex(for: asrProviderNow)
-        asrProviderControl = providerSeg
-
-        // 动态区：随服务商切换（火山→Key+版本三选；百炼→DashScope Key+模型说明）
-        let keyContainer = NSStackView()
-        keyContainer.orientation = .vertical
-        keyContainer.alignment = .leading
-        keyContainer.spacing = 10
-        asrKeyContainer = keyContainer
-
-        let getKey = makeLinkButton(title: "↗ 点此获取密钥", urlString: AppLinks.apiKeyGuideURL)
-        asrGetKeyButton = getKey
-
-        // Test row
-        let testBtn = VPButton(title: "▷ 测试连接", style: .secondary, size: .regular,
-                               theme: theme, target: self, action: #selector(testRecognitionConnection))
-        asrTestButton = testBtn
-
-        let result = label("", size: 12.5, weight: .medium, color: theme.text3)
-        asrTestResultLabel = result
-
-        let spacer = NSView()
-        spacer.translatesAutoresizingMaskIntoConstraints = false
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let testRow = NSStackView()
-        testRow.orientation = .horizontal
-        testRow.alignment = .centerY
-        testRow.spacing = 10
-        testRow.addArrangedSubview(testBtn)
-        testRow.addArrangedSubview(result)
-        testRow.addArrangedSubview(spacer)
-
-        let inner = NSStackView()
-        inner.orientation = .vertical
-        inner.alignment = .leading
-        inner.spacing = 10
-        inner.edgeInsets = NSEdgeInsets(top: 16, left: 18, bottom: 16, right: 18)
-        inner.addArrangedSubview(headRow)
-        inner.addArrangedSubview(desc)
-        inner.addArrangedSubview(providerLabel)
-        inner.addArrangedSubview(providerSeg)
-        inner.addArrangedSubview(keyContainer)
-        inner.addArrangedSubview(getKey)
-        inner.addArrangedSubview(testRow)
-        inner.setCustomSpacing(4, after: headRow)
-        inner.setCustomSpacing(14, after: desc)
-        inner.setCustomSpacing(6, after: providerLabel)
-        inner.setCustomSpacing(12, after: providerSeg)
-        inner.setCustomSpacing(12, after: getKey)
-
-        let filler = NSView()
-        filler.setContentHuggingPriority(.init(1), for: .vertical)
-        inner.addArrangedSubview(filler)
-
-        for v in [desc, providerSeg, keyContainer, testRow] {
-            v.widthAnchor.constraint(equalTo: inner.widthAnchor, constant: -36).isActive = true
+    private func makePolishSection() -> NSView {
+        let provider = polishProvider
+        // 豆包只给已经在用的人保留
+        let picker = VPDropdown(label: "文字整理服务商", items: [.init(value: "qwen", title: "阿里云百炼（推荐）")]
+            + (provider == "doubao" ? [.init(value: "doubao", title: "豆包")] : [])
+            + [.init(value: "azure_openai", title: "Azure OpenAI"), .init(value: GeminiModel.provider, title: "Google Gemini"),
+               .init(value: "none", title: "不整理")], selectedValue: provider)
+        picker.onSelect = { [weak self] value in
+            self?.config.save(value: value, forKey: "polish_provider")
+            self?.invalidate(.model, .home)
         }
 
-        mount(inner, in: card)
-        refreshASRFields(for: CloudASRTranscriber().currentVersion().provider)
-        return card
-    }
-
-    private func makePolishCard() -> NSView {
-        let card = makeCard()
-
-        let badge = makeSectionBadge("2")
-        let titleLbl = label("语音优化（可选）", size: 15, weight: .semibold, color: theme.text)
-        let headRow = NSStackView()
-        headRow.orientation = .horizontal
-        headRow.alignment = .centerY
-        headRow.spacing = 10
-        headRow.addArrangedSubview(badge)
-        headRow.addArrangedSubview(titleLbl)
-
-        let desc = label("把识别出的文字整理成通顺、好读的句子（去口水、改口误、自动分段），保留你的口语风格。",
-                          size: 12.5, weight: .regular, color: theme.text3)
-        desc.maximumNumberOfLines = 0
-
-        // Provider selector: 通义千问 / 豆包 / 不优化（阿里润色更强，作为推荐放最前）
-        // 自绘分段控件，软填充观感（详见 VPSegmentedControl）
-        let current = config.string(forKey: "polish_provider") ?? "qwen"
-        // Keep existing Doubao selections visible alongside Azure.
-        polishSegProviders = ["qwen"] + (current == "doubao" ? ["doubao"] : []) + ["azure_openai", GeminiModel.provider, "none"]
-        let seg = VPSegmentedControl(
-            labels: polishSegProviders.map { Self.polishProviderLabel($0) },
-            trackBg: theme.cardAlt,
-            trackBorder: theme.sep,
-            selBg: theme.segSelBg,
-            selBorder: theme.sep,
-            selText: theme.text,
-            normalText: theme.text2,
-            target: self,
-            action: #selector(polishProviderChanged(_:)))
-        seg.selectedSegment = polishSegmentIndex(for: current)
-        polishProviderControl = seg
-
-        // Key field container (swapped by selection)
-        let keyContainer = NSStackView()
-        keyContainer.orientation = .vertical
-        keyContainer.alignment = .leading
-        keyContainer.spacing = 10
-        polishKeyContainer = keyContainer
-
-        let getKey = makeLinkButton(title: "↗ 点此获取密钥", urlString: "https://console.volcengine.com/ark")
-        polishGetKeyButton = getKey
-
-        // Test row
-        let testBtn = VPButton(title: "▷ 测试连接", style: .secondary, size: .regular,
-                               theme: theme, target: self, action: #selector(testPolishConnection))
-        polishTestButton = testBtn
-
-        let result = label("", size: 12.5, weight: .medium, color: theme.text3)
-        polishTestResultLabel = result
-
-        let spacer = NSView()
-        spacer.translatesAutoresizingMaskIntoConstraints = false
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let testRow = NSStackView()
-        testRow.orientation = .horizontal
-        testRow.alignment = .centerY
-        testRow.spacing = 10
-        testRow.addArrangedSubview(testBtn)
-        testRow.addArrangedSubview(result)
-        testRow.addArrangedSubview(spacer)
-
-        let inner = NSStackView()
-        inner.orientation = .vertical
-        inner.alignment = .leading
-        inner.spacing = 12
-        inner.edgeInsets = NSEdgeInsets(top: 16, left: 18, bottom: 16, right: 18)
-        inner.addArrangedSubview(headRow)
-        inner.addArrangedSubview(desc)
-        inner.addArrangedSubview(seg)
-        inner.addArrangedSubview(keyContainer)
-        inner.addArrangedSubview(getKey)
-        inner.addArrangedSubview(testRow)
-        inner.setCustomSpacing(4, after: headRow)
-        inner.setCustomSpacing(16, after: desc)
-        inner.setCustomSpacing(14, after: seg)
-        inner.setCustomSpacing(12, after: getKey)
-
-        let filler = NSView()
-        filler.setContentHuggingPriority(.init(1), for: .vertical)
-        inner.addArrangedSubview(filler)
-
-        desc.widthAnchor.constraint(equalTo: inner.widthAnchor, constant: -36).isActive = true
-        keyContainer.widthAnchor.constraint(equalTo: inner.widthAnchor, constant: -36).isActive = true
-        testRow.widthAnchor.constraint(equalTo: inner.widthAnchor, constant: -36).isActive = true
-
-        mount(inner, in: card)
-
-        // Populate the key field / hint for the current selection
-        refreshPolishKeyField(for: current)
-        return card
+        var rows = [Form.field("服务商", control: picker)]
+        var footer = "去掉口头语、改正口误、自动分段，保留你的说法。翻译和问 AI 也用这个模型。"
+        var link: (title: String, url: String)?
+        switch provider {
+        case "none":
+            return Form.section("文字整理", rows: rows, footer: "直接输出识别原文，不去口头语，也不能翻译。")
+        case "azure_openai":
+            if listsAzureDeployments {
+                rows.append(makeAzureDeploymentRow())
+            } else {
+                rows.append(makeAzureField("部署名称", key: "azure_openai_deployment", placeholder: "Azure 里实际创建的名称"))
+                rows.append(makeAzureFamilyRow())
+            }
+            if config.string(forKey: "azure_openai_model_family") == "reasoning" {
+                rows.append(makeChoiceRow("思考强度", key: "azure_openai_polish_reasoning_effort",
+                                          choices: [("不额外思考（推荐）", ""), ("低，稍慢", "low"), ("中，更慢", "medium")]))
+            }
+            link = ("打开 Azure AI Foundry", "https://ai.azure.com/")
+        case GeminiModel.provider:
+            let field = makeKeyField("gemini_api_key", label: "Gemini API Key")
+            geminiAPIKeyField = field
+            rows.append(Form.field("API Key", control: field))
+            let current = GeminiModel.current(config)
+            let models = GeminiModel.presets + (GeminiModel.presets.contains(current) ? [] : [current])
+            rows.append(makeChoiceRow("模型", key: GeminiModel.configKey, choices: models.map { ($0.title, $0.id) }, defaultValue: current.id))
+            footer += "识别出的文字会直接发给 Google；按它的说明，免费额度内的内容可能用于改进产品，付费额度不会。"
+            link = ("获取 API Key", "https://aistudio.google.com/apikey")
+        case "doubao":
+            let field = makeKeyField("ark_api_key", label: "豆包大模型 API Key")
+            arkAPIKeyField = field
+            rows.append(Form.field("API Key", control: field))
+            let saved = config.string(forKey: "doubao_polish_model") ?? ""
+            let current = saved.isEmpty ? polishModelDefault(forKey: "doubao_polish_model") : saved
+            var models = [("质量更好（doubao-seed-2-0-pro）", "doubao-seed-2-0-pro-260215"), ("速度更快（doubao-seed-1-6-flash）", "doubao-seed-1-6-flash-250828")]
+            if !models.contains(where: { $0.1 == current }) { models.append(("自定义：\(current)", current)) }
+            rows.append(makeChoiceRow("模型", key: "doubao_polish_model", choices: models, current: current))
+            footer += "豆包的整理效果一般，建议换成阿里云百炼。"
+            link = ("获取 API Key", "https://console.volcengine.com/ark")
+        default:
+            if CloudASRTranscriber().currentVersion().provider == .bailian {
+                rows.append(Form.row("DashScope API Key", control: Form.value("和语音识别共用同一个")))
+            } else {
+                let field = makeKeyField("dashscope_api_key", label: "DashScope API Key")
+                dashscopeAPIKeyField = field
+                rows.append(Form.field("DashScope API Key", control: field))
+            }
+            rows.append(makeQwenModelRow())
+            footer += "自动模式会在某个模型的免费额度用完后换下一个；每个模型送 100 万 Token，建议在控制台开启「用完即停」。"
+            link = ("获取 API Key", "https://bailian.console.aliyun.com/")
+        }
+        rows.append(makeChoiceRow("整理力度", key: PolishStyle.configKey,
+                                  choices: [("标准（推荐）", PolishStyle.standard.rawValue), ("精简，较少分段和编号", PolishStyle.concise.rawValue)],
+                                  defaultValue: PolishStyle.standard.rawValue))
+        let test = makeTestRow("polish", configured: isPolishConfigured(), link: link, action: #selector(testPolishConnection))
+        polishTestButton = test.button
+        polishTestResultLabel = test.result
+        return Form.section("文字整理", rows: rows + [test.row], footer: footer)
     }
 
     /// Selected identity: 03 Flow Ribbon, generated on Azure OpenAI and chosen by the user.
@@ -4770,192 +2885,23 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return view
     }
 
-    private func makeSectionBadge(_ text: String) -> NSView {
-        let v = NSView()
-        v.wantsLayer = true
-        v.layer?.cornerRadius = 6
-        v.layer?.setAppearanceBackground(theme.accentSoft)
-        v.translatesAutoresizingMaskIntoConstraints = false
-        let l = label(text, size: 12, weight: .bold, color: theme.accent)
-        l.alignment = .center
-        l.translatesAutoresizingMaskIntoConstraints = false
-        v.addSubview(l)
-        NSLayoutConstraint.activate([
-            v.widthAnchor.constraint(equalToConstant: 22),
-            v.heightAnchor.constraint(equalToConstant: 22),
-            l.centerXAnchor.constraint(equalTo: v.centerXAnchor),
-            l.centerYAnchor.constraint(equalTo: v.centerYAnchor),
-        ])
-        return v
-    }
-
-    /// A vertical field: label on top, control below (matches the mockup).
-    private func makeFieldRow(label labelText: String, control: NSView, placeholder: String) -> NSView {
-        let l = label(labelText, size: 12.5, weight: .medium, color: theme.text2)
-        if let field = control as? NSTextField {
-            field.placeholderString = placeholder
-        }
-        control.translatesAutoresizingMaskIntoConstraints = false
-        control.heightAnchor.constraint(equalToConstant: 28).isActive = true
-
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 5
-        stack.addArrangedSubview(l)
-        stack.addArrangedSubview(control)
-        control.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        return stack
-    }
-
+    /// 打开网页的按钮：链接色文字加外链箭头。
     private func makeLinkButton(title: String, urlString: String) -> NSButton {
-        let btn = NSButton(title: title, target: self, action: #selector(openLink(_:)))
-        btn.isBordered = false
-        btn.bezelStyle = .inline
-        btn.contentTintColor = theme.accent
-        btn.font = .systemFont(ofSize: 12.5, weight: .semibold)
-        let attr = NSMutableAttributedString(string: title)
-        attr.addAttribute(.foregroundColor, value: theme.accent, range: NSRange(location: 0, length: attr.length))
-        attr.addAttribute(.font, value: NSFont.systemFont(ofSize: 12.5, weight: .semibold),
-                          range: NSRange(location: 0, length: attr.length))
-        btn.attributedTitle = attr
-        btn.identifier = NSUserInterfaceItemIdentifier(urlString)
-        return btn
+        let button = NSButton(title: title, target: self, action: #selector(openLink(_:)))
+        button.isBordered = false
+        button.contentTintColor = .linkColor
+        button.image = NSImage(systemSymbolName: "arrow.up.right", accessibilityDescription: nil)
+        button.symbolConfiguration = .init(pointSize: 10, weight: .medium)
+        button.imagePosition = .imageTrailing
+        button.toolTip = "在浏览器中打开"
+        button.identifier = NSUserInterfaceItemIdentifier(urlString)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        return button
     }
 
     @objc private func openLink(_ sender: NSButton) {
         guard let raw = sender.identifier?.rawValue, let url = URL(string: raw) else { return }
         NSWorkspace.shared.open(url)
-    }
-
-    /// 润色分段当前显示的服务商顺序（豆包默认隐藏，见 buildPolishCard）
-    private var polishSegProviders: [String] = ["qwen", "azure_openai", GeminiModel.provider, "none"]
-
-    private static func polishProviderLabel(_ provider: String) -> String {
-        switch provider {
-        case "doubao": return "豆包"
-        case "azure_openai": return "Azure GPT"
-        case GeminiModel.provider: return "Gemini"
-        case "none": return "不优化"
-        default: return "百炼"
-        }
-    }
-
-    private func polishSegmentIndex(for provider: String) -> Int {
-        polishSegProviders.firstIndex(of: provider) ?? 0 // qwen（推荐，放最前）
-    }
-
-    private func polishProvider(forSegment index: Int) -> String {
-        polishSegProviders.indices.contains(index) ? polishSegProviders[index] : "qwen"
-    }
-
-    @objc private func polishProviderChanged(_ sender: VPSegmentedControl) {
-        let provider = polishProvider(forSegment: sender.selectedSegment)
-        config.save(value: provider, forKey: "polish_provider")
-        refreshPolishKeyField(for: provider)
-        polishTestResultLabel?.stringValue = ""
-        invalidate(.home)
-    }
-
-    /// Rebuild the polish key field (or hint) to match the selected provider.
-    private func refreshPolishKeyField(for provider: String) {
-        guard let container = polishKeyContainer else { return }
-        container.arrangedSubviews.forEach { $0.removeFromSuperview() }
-
-        switch provider {
-        case "azure_openai":
-            let hint = label("使用下方 Azure 文本部署整理、翻译和问答。问答可单独选择部署；首版不联网搜索。", size: 12, weight: .regular, color: theme.text3)
-            hint.maximumNumberOfLines = 0
-            container.addArrangedSubview(hint)
-            hint.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
-            // 列出部署要用 az 登录；其他认证方式仍在下方手动填写部署名。
-            if config.string(forKey: "azure_auth_mode") == "azure_cli", config.string(forKey: "azure_openai_endpoint") != nil {
-                addPolishRow(makeAzureDeploymentRow(), to: container)
-            }
-            if config.string(forKey: "azure_openai_model_family") == "reasoning" {
-                addPolishRow(makeAzureChoiceRow("思考强度", key: "azure_openai_polish_reasoning_effort",
-                    choices: [("快速 · 不额外思考（推荐）", ""), ("低 · 稍慢", "low"), ("中 · 更慢", "medium")], defaultValue: ""), to: container)
-            }
-            polishGetKeyButton?.isHidden = false
-            polishGetKeyButton?.identifier = NSUserInterfaceItemIdentifier("https://ai.azure.com/")
-            polishTestButton?.isEnabled = true
-            polishTestButton?.title = "▷ 测试连接"
-        case GeminiModel.provider:
-            addPolishRow(makeFieldRow(label: "Gemini API Key", control: geminiAPIKeyField!, placeholder: "请输入 Google AI Studio 的 API Key"), to: container)
-            let current = GeminiModel.current(config)
-            let models = GeminiModel.presets + (GeminiModel.presets.contains(current) ? [] : [current])
-            addPolishRow(makeAzureChoiceRow("整理模型", key: GeminiModel.configKey,
-                choices: models.map { ($0.title, $0.id) }, defaultValue: current.id), to: container)
-            let note = label("识别出的文字会直接发给 Google 整理，翻译和问答也用它（不联网搜索）。按 Google 的说明，免费额度内的内容可能用于改进其产品，付费额度不会。", size: 11.5, weight: .regular, color: theme.text3)
-            note.maximumNumberOfLines = 0
-            addPolishRow(note, to: container)
-            polishGetKeyButton?.isHidden = false
-            polishGetKeyButton?.identifier = NSUserInterfaceItemIdentifier("https://aistudio.google.com/apikey")
-            polishTestButton?.isEnabled = true
-            polishTestButton?.title = "▷ 测试连接"
-        case "none":
-            let hint = label("直接输出识别原文，不做整理。", size: 12.5, weight: .regular, color: theme.text3)
-            hint.maximumNumberOfLines = 0
-            container.addArrangedSubview(hint)
-            hint.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
-            polishGetKeyButton?.isHidden = true
-            polishTestButton?.isEnabled = false
-            polishTestButton?.title = "无需测试"
-        case "qwen":
-            let rec = label("✓ 推荐。语义润色效果好。", size: 11.5, weight: .medium, color: theme.accent)
-            rec.maximumNumberOfLines = 0
-            container.addArrangedSubview(rec)
-            rec.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
-            // 识别已用阿里(百炼) key 时，优化复用同一个 DashScope Key，不再出重复输入框
-            let asrUsesBailian = CloudASRTranscriber().currentVersion().provider == .bailian
-            let dashKey = config.string(forKey: "dashscope_api_key") ?? ""
-            if asrUsesBailian && !dashKey.isEmpty {
-                let reused = label("✓ 已复用识别填的 DashScope Key，无需重填（同一个阿里 key 通用）。", size: 12, weight: .medium, color: theme.accent)
-                reused.maximumNumberOfLines = 0
-                container.addArrangedSubview(reused)
-                reused.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
-            } else {
-                let row = makeFieldRow(label: "通义千问 API Key", control: dashscopeAPIKeyField!,
-                                       placeholder: "请输入 DashScope API Key")
-                container.addArrangedSubview(row)
-                row.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
-            }
-            let modelRow = makeQwenPolishModelDropdownRow()
-            container.addArrangedSubview(modelRow)
-            modelRow.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
-            polishGetKeyButton?.isHidden = false
-            polishGetKeyButton?.identifier = NSUserInterfaceItemIdentifier("https://bailian.console.aliyun.com/")
-            polishTestButton?.isEnabled = true
-            polishTestButton?.title = "▷ 测试连接"
-        default: // doubao
-            let warn = label("⚠️ 火山引擎（豆包）润色效果一般，建议换「百炼（阿里）」。", size: 11.5, weight: .medium, color: theme.text2)
-            warn.maximumNumberOfLines = 0
-            container.addArrangedSubview(warn)
-            warn.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
-            let row = makeFieldRow(label: "豆包大模型 API Key", control: arkAPIKeyField!,
-                                   placeholder: "请输入豆包大模型 API Key")
-            container.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
-            let modelRow = makePolishModelRow(
-                configKey: "doubao_polish_model",
-                presets: ["doubao-seed-2-0-pro-260215", "doubao-seed-1-6-flash-250828"],
-                caption: "两个模型按需选：doubao-seed-2-0-pro-260215 质量更好（默认）；doubao-seed-1-6-flash-250828 更快，但质量一般。")
-            container.addArrangedSubview(modelRow)
-            modelRow.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
-            polishGetKeyButton?.isHidden = false
-            polishGetKeyButton?.identifier = NSUserInterfaceItemIdentifier("https://console.volcengine.com/ark")
-            polishTestButton?.isEnabled = true
-            polishTestButton?.title = "▷ 测试连接"
-        }
-        guard provider != "none" else { return }
-        addPolishRow(makeAzureChoiceRow("整理力度", key: PolishStyle.configKey,
-            choices: [("标准（推荐）", PolishStyle.standard.rawValue), ("精简 · 更短，较少分段和编号", PolishStyle.concise.rawValue)],
-            defaultValue: PolishStyle.standard.rawValue), to: container)
-    }
-
-    private func addPolishRow(_ row: NSView, to container: NSStackView) {
-        container.addArrangedSubview(row)
-        row.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
     }
 
     /// 润色模型默认值（留空时回落）。
@@ -4978,143 +2924,33 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
          ("qwen3.6-flash", "qwen3.6-flash · 最快")]
     }
 
-    /// 「模型」行（千问专用）：下拉框，首项「自动选择」。
-    /// 额度冷却中的模型加「额度可能已用完」标记（标记来自请求层捕捉到的 403）。
-    private func makeQwenPolishModelDropdownRow() -> NSView {
-        let def = polishModelDefault(forKey: "qwen_polish_model")
+    /// 「模型」行（千问专用）：首项「自动选择」。
+    /// 额度冷却中的模型加「当前不可用」标记（标记来自请求层捕捉到的 403）。
+    private func makeQwenModelRow() -> NSView {
         let saved = config.string(forKey: "qwen_polish_model") ?? ""
-        let current = saved.isEmpty ? def : saved
-
-        // 9-15 Ray：先别给用户太多选择，这三档隐藏；正选着的仍显示
+        let current = saved.isEmpty ? polishModelDefault(forKey: "qwen_polish_model") : saved
+        // 先别给用户太多选择，这三档隐藏；正选着的仍显示
         let hiddenModels: Set<String> = ["qwen3.8-max", "qwen3.7-max", "qwen3.6-flash"]
         var options = qwenPolishModelOptions.filter { !hiddenModels.contains($0.value) || $0.value == current }
-        if !current.isEmpty, !options.contains(where: { $0.value == current }) {
-            options.append((current, "自定义：\(current)"))
-        }
-
-        let items = options.map { opt -> VPDropdown.Item in
-            let exhausted = !PolishModelRouter.isAuto(opt.value) && PolishModelRouter.isExhausted(opt.value)
-            return VPDropdown.Item(value: opt.value,
-                                   title: exhausted ? opt.title + "（当前不可用）" : opt.title,
-                                   warn: exhausted)
-        }
-        // 白底 + 细边框：与上方 API Key 输入框同款观感（同处「标签下的单值控件」位置）
-        // 收起时选中项若已用完 → 红字（此时用户需要动手换）；菜单里其余已用完项只用弱化色，避免满屏红。
-        let popup = VPDropdown(items: items, selectedValue: current,
-                               trackBg: theme.card,
-                               trackBorder: Self.dropdownBorder,
-                               textColor: theme.text, chevronColor: theme.text3,
-                               warnColor: theme.danger, mutedColor: theme.text3)
-        popup.onSelect = { [weak self] value in
-            guard let self else { return }
-            self.config.save(value: value, forKey: "qwen_polish_model")
-            self.polishTestResultLabel?.stringValue = ""
-            // 重建本页让状态行跟随新选择。必须延到下一轮 runloop：invalidate 会拆掉
-            // 正在执行回调的那个下拉控件所在的视图树，同步拆会在它自己的方法栈上释放它。
-            DispatchQueue.main.async { [weak self] in self?.invalidate(.model) }
-        }
-
-        let lbl = label("模型", size: 12.5, weight: .medium, color: theme.text2)
-
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 5
-        stack.addArrangedSubview(lbl)
-        stack.addArrangedSubview(popup)
-
-        // 状态行：自动模式告诉用户「现在在用哪个」；手动选中的模型额度用完则红字给出路。
-        if let status = qwenPolishStatusLine(for: current) {
-            stack.addArrangedSubview(status)
-            status.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        }
-
-        let cap = label("两种自动模式都会在某个模型免费额度用完时自动换下一个，无需手动切换：质量优先从 3.7-plus 往下用；速度优先从 3.7-flash 开始，说长段话时出字明显更快。每个模型各送 100 万 Token 免费额度；建议在百炼控制台开启「免费额度用完即停」，额度用完 App 才能感知并自动切换。",
-                        size: 11.5, weight: .regular, color: theme.text3)
-        cap.maximumNumberOfLines = 0
-        stack.addArrangedSubview(cap)
-        cap.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        return stack
+        if !options.contains(where: { $0.value == current }) { options.append((current, "自定义：\(current)")) }
+        let popup = VPDropdown(label: "整理模型", items: options.map { option in
+            let exhausted = !PolishModelRouter.isAuto(option.value) && PolishModelRouter.isExhausted(option.value)
+            return VPDropdown.Item(value: option.value, title: exhausted ? option.title + "（当前不可用）" : option.title, warn: exhausted)
+        }, selectedValue: current)
+        popup.onSelect = { [weak self] in self?.modelChoiceChanged("qwen_polish_model", $0) }
+        return Form.field("模型", detail: qwenModelStatus(current), control: popup)
     }
 
-    /// 模型下拉框下方的状态行；没什么可说时返回 nil。
-    /// - 自动模式：显示当前实际会用的模型（用自动的人最关心这个）。
-    /// - 手动模式且该模型额度已用完：红字 + 指出路（换「自动选择」）。
-    private func qwenPolishStatusLine(for current: String) -> NSTextField? {
+    /// 自动模式写出现在用的是哪个；手动选的模型不可用时写怎么办。
+    private func qwenModelStatus(_ current: String) -> String? {
         if PolishModelRouter.isAuto(current) {
             guard let inUse = PolishModelRouter.candidates(for: current).first else { return nil }
             let skipped = PolishModelRouter.qualityChain.filter { PolishModelRouter.isExhausted($0) }.count
-            let suffix = skipped > 0 ? "（已自动跳过 \(skipped) 个当前不可用的模型）" : ""
-            let l = label("当前在用：\(inUse)\(suffix)", size: 11.5, weight: .medium, color: theme.text2)
-            l.maximumNumberOfLines = 0
-            return l
+            return "现在用 \(inUse)" + (skipped > 0 ? "，已跳过 \(skipped) 个不可用的模型" : "")
         }
         guard PolishModelRouter.isExhausted(current) else { return nil }
-        // 403 既可能是免费额度用完，也可能是这把 Key 没开通该模型——两种都得换模型，文案一并覆盖。
-        let l = label("这个模型当前不可用（免费额度已用完，或这个 Key 未开通它），润色会失败。建议改用「自动 · 质量优先」，会自动换到可用的模型。",
-                      size: 11.5, weight: .medium, color: theme.danger)
-        l.maximumNumberOfLines = 0
-        return l
-    }
-
-
-    /// 「模型」行：复用识别版本的横向分段样式，从预设模型里切换。
-    private func makePolishModelRow(configKey: String, presets: [String], caption: String) -> NSView {
-        let def = polishModelDefault(forKey: configKey)
-        let saved = config.string(forKey: configKey) ?? ""
-        let current = saved.isEmpty ? def : saved
-        let selected = presets.firstIndex(of: current) ?? (saved.isEmpty ? (presets.firstIndex(of: def) ?? 0) : -1)
-        let customModelNotice = (!saved.isEmpty && selected == -1) ? "当前使用：\(current)。它不在上方预设里；点上方任一项才会切换。" : nil
-        let modelSeg = VPSegmentedControl(
-            labels: presets,
-            trackBg: theme.cardAlt,
-            trackBorder: theme.sep,
-            selBg: theme.segSelBg,
-            selBorder: theme.sep,
-            selText: theme.text,
-            normalText: theme.text2,
-            target: self,
-            action: #selector(polishModelSegmentChanged(_:)))
-        modelSeg.identifier = NSUserInterfaceItemIdentifier(configKey)
-        modelSeg.selectedSegment = selected
-
-        let lbl = label("模型", size: 12.5, weight: .medium, color: theme.text2)
-        let cap = label(caption, size: 11.5, weight: .regular, color: theme.text3)
-        cap.maximumNumberOfLines = 0
-        let customNotice = customModelNotice.map {
-            label($0, size: 11.5, weight: .medium, color: theme.text2)
-        }
-        customNotice?.maximumNumberOfLines = 0
-
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 5
-        stack.addArrangedSubview(lbl)
-        stack.addArrangedSubview(modelSeg)
-        if let customNotice {
-            stack.addArrangedSubview(customNotice)
-            customNotice.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        }
-        stack.addArrangedSubview(cap)
-        modelSeg.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        cap.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        return stack
-    }
-
-    @objc private func polishModelSegmentChanged(_ sender: VPSegmentedControl) {
-        guard let key = sender.identifier?.rawValue else { return }
-        let presets: [String]
-        switch key {
-        case "doubao_polish_model":
-            presets = ["doubao-seed-2-0-pro-260215", "doubao-seed-1-6-flash-250828"]
-        default:
-            return
-        }
-        let index = max(0, min(sender.selectedSegment, presets.count - 1))
-        let value = presets[index]
-        config.save(value: value, forKey: key)
-        polishTestResultLabel?.stringValue = ""
+        // 403 既可能是免费额度用完，也可能是这把 Key 没开通该模型——两种都得换模型
+        return "这个模型现在用不了：免费额度用完，或这个 Key 没有开通它。请改用「自动」。"
     }
 
     /// 学到了什么要看得见，否则无从判断自动学习有没有在工作。
@@ -5126,9 +2962,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         var parts: [String] = []
         if entries.count > rules { parts.append("\(entries.count - rules) 个易错词") }
         if rules > 0 { parts.append("\(rules) 条改字规则") }
-        if pending > 0 { parts.append("\(pending) 处修改出现过一次（整理时已参考，再改一次就固定替换）") }
+        if pending > 0 { parts.append("\(pending) 处修改出现过一次，再改一次就固定替换") }
         parts += habits
-        return parts.isEmpty ? "目前还没有学到内容。在输入框或历史记录里改过结果后，会显示在这里。" : "已学到：" + parts.joined(separator: "；")
+        return parts.isEmpty ? "还没有。在输入框或历史记录里改过结果后，会显示在这里。" : parts.joined(separator: "；")
     }
 
     @objc private func clearEditHabits(_ sender: NSButton) {
@@ -5136,379 +2972,110 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         invalidate(.vocabulary)
     }
 
-    private func makeAutoLearnCard() -> NSView {
-        let card = makeCard()
+    private func makeMouseHoldRows() -> [NSView] {
+        let delay = VPDropdown(label: "按住多久开始录音", items: MouseHoldPreferences.delayOptions.map {
+            VPDropdown.Item(value: String($0), title: $0 == 1 ? "1 秒（推荐）" : String(format: "%g 秒", $0))
+        }, selectedValue: String(MouseHoldPreferences.holdDelay(config: config)))
+        delay.onSelect = { [config] in config.save(value: $0, forKey: MouseHoldPreferences.delayKey) }
 
-        let title = label("自动学习（用词与排版习惯）", size: 14, weight: .medium, color: theme.text)
-        let desc = label("从你对结果的修改和历史记录里学习：改过的错词、识别时对时错的词、各场合的排版习惯。学到的词在下方列表可随时删除，删过的不再学。", size: 12, weight: .regular, color: theme.text3)
-        let habits = EditHabits.load().summaries
-        let learned = label(autoLearnSummary(habits: habits), size: 12, weight: .regular, color: theme.text2)
-        for text in [desc, learned] {
-            text.maximumNumberOfLines = 0
-            text.lineBreakMode = .byWordWrapping
-            text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        }
-
-        let toggle = VPToggle(theme: theme, target: self, action: #selector(autoLearnChanged(_:)))
-        toggle.setOn(config.bool(forKey: "term_corrections_auto_learn_enabled", defaultValue: true), animated: false)
-        autoLearnCheckbox = toggle
-
-        let textStack = NSStackView()
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 2
-        textStack.addArrangedSubview(title)
-        textStack.addArrangedSubview(desc)
-        textStack.addArrangedSubview(learned)
-        if !habits.isEmpty {
-            textStack.setCustomSpacing(8, after: learned)
-            textStack.addArrangedSubview(VPButton(title: "清除排版习惯", style: .secondary, size: .small, theme: theme,
-                                                  target: self, action: #selector(clearEditHabits(_:))))
-        }
-        textStack.setHuggingPriority(.defaultLow, for: .horizontal)
-
-        let spacer = NSView()
-        spacer.translatesAutoresizingMaskIntoConstraints = false
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.distribution = .fill
-        row.spacing = 16
-        row.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 16, right: 20)
-        row.addArrangedSubview(textStack)
-        row.addArrangedSubview(spacer)
-        row.addArrangedSubview(toggle)
-
-        mount(row, in: card)
-        return card
+        let translates = config.bool(forKey: MouseHoldPreferences.translationEnabledKey, defaultValue: true)
+        let language = VPDropdown(label: "右上滑翻译成", items: OutputLanguage.configured(config: config).map {
+            VPDropdown.Item(value: $0.id, title: $0.name)
+        }, selectedValue: MouseHoldPreferences.translationLanguage(config: config).id)
+        language.isEnabled = translates
+        language.onSelect = { [config] in config.save(value: $0, forKey: MouseHoldPreferences.translationLanguageKey) }
+        mouseTranslationLanguagePopup = language
+        let toggle = VPToggle(label: "向右上滑，翻译这一句", isOn: translates, target: self, action: #selector(mouseTranslationEnabledChanged(_:)))
+        return [
+            Form.row("按住多久开始录音", detail: "问 AI 也用这个时间。", control: delay),
+            Form.row("向右上滑，翻译这一句", detail: "只管这一次，不改默认输出语言。", control: Form.hstack([language, toggle], spacing: 12)),
+        ]
     }
 
-    private func makeLaunchAtLoginCard() -> NSView {
-        let card = makeCard()
-
-        let title = label("开机时自动启动", size: 14, weight: .medium, color: theme.text)
-        let desc = label("登录后自动在后台打开 Typcho，不用每次手动启动。", size: 12, weight: .regular, color: theme.text3)
-        desc.maximumNumberOfLines = 0
-
-        let toggle = VPToggle(theme: theme, target: self, action: #selector(launchAtLoginChanged(_:)))
-        toggle.setOn(LaunchAtLogin.isEnabled, animated: false)
-        launchAtLoginCheckbox = toggle
-
-        let textStack = NSStackView()
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 2
-        textStack.addArrangedSubview(title)
-        textStack.addArrangedSubview(desc)
-        textStack.setHuggingPriority(.defaultLow, for: .horizontal)
-
-        let spacer = NSView()
-        spacer.translatesAutoresizingMaskIntoConstraints = false
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.distribution = .fill
-        row.spacing = 16
-        row.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 16, right: 20)
-        row.addArrangedSubview(textStack)
-        row.addArrangedSubview(spacer)
-        row.addArrangedSubview(toggle)
-
-        mount(row, in: card)
-        return card
+    private func makeTranslationRows() -> [NSView] {
+        let popup = VPDropdown(label: "默认输出语言", items: [], selectedValue: "")
+        popup.onSelect = { [config] in config.save(value: $0, forKey: OutputLanguage.defaultConfigKey) }
+        defaultLanguagePopup = popup
+        refreshDefaultLanguagePopup()
+        let command = VPToggle(label: "语音口令", isOn: config.bool(forKey: OutputLanguage.commandEnabledConfigKey, defaultValue: true),
+                               target: self, action: #selector(outputLanguageCommandEnabledChanged(_:)))
+        return [
+            Form.row("默认输出语言", detail: "不管说什么语言，都按这个语言输入。", control: popup),
+            Form.row("语音口令", detail: "说「用英文」或「翻译成日文」，只切换这一句。", control: command),
+            DisclosureRow("可用的语言和口令", expanded: outputLanguageAdvancedExpanded, content: makeOutputLanguageEditor()) { [weak self] in
+                self?.outputLanguageAdvancedExpanded = $0
+            },
+        ]
     }
 
-    private func makeMouseInteractionCard() -> NSView {
-        let card = makeCard()
-        let rows = NSStackView()
-        rows.orientation = .vertical
-        rows.alignment = .leading
-        rows.spacing = 0
+    /// 在状态栏菜单里改了输出语言
+    func outputLanguageDidChange() { refreshDefaultLanguagePopup() }
 
-        func addRow(_ title: String, _ detail: String, control: NSView) {
-            let texts = NSStackView()
-            texts.orientation = .vertical
-            texts.alignment = .leading
-            texts.spacing = 4
-            texts.addArrangedSubview(label(title, size: 13.5, weight: .medium, color: theme.text))
-            let description = label(detail, size: 12, weight: .regular, color: theme.text3)
-            description.maximumNumberOfLines = 0
-            description.lineBreakMode = .byWordWrapping
-            texts.addArrangedSubview(description)
-            description.widthAnchor.constraint(equalTo: texts.widthAnchor).isActive = true
-            texts.setHuggingPriority(.defaultLow, for: .horizontal)
-            let row = NSStackView(views: [texts, control])
-            row.orientation = .horizontal
-            row.distribution = .fill
-            control.setContentHuggingPriority(.required, for: .horizontal)
-            control.setContentCompressionResistancePriority(.required, for: .horizontal)
-            row.alignment = .centerY
-            row.spacing = 20
-            row.edgeInsets = NSEdgeInsets(top: 15, left: 20, bottom: 15, right: 20)
-            if !rows.arrangedSubviews.isEmpty { rows.addArrangedSubview(makeHairline(insetH: 20)) }
-            rows.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
-        }
-
-        let enabled = VPToggle(theme: theme, target: self, action: #selector(mouseHoldToTalkChanged(_:)))
-        enabled.setOn(MouseHoldToTalkSettings.isEnabled, animated: false)
-        enabled.setAccessibilityLabel("鼠标长按说话")
-        addRow("鼠标长按说话", "在输入框上按住鼠标，看到录音浮窗后再开始说话。", control: enabled)
-
-        let delay = NSPopUpButton(frame: .zero, pullsDown: false)
-        delay.font = .systemFont(ofSize: 12.5)
-        delay.target = self
-        delay.action = #selector(mouseHoldDelayChanged(_:))
-        delay.setAccessibilityLabel("长按等待时间")
-        for value in MouseHoldPreferences.delayOptions {
-            let title = value == 1 ? "1 秒（推荐）" : String(format: "%g 秒", value)
-            delay.addItem(withTitle: title)
-            delay.lastItem?.representedObject = String(value)
-        }
-        delay.selectItem(at: MouseHoldPreferences.delayOptions.firstIndex(of: MouseHoldPreferences.holdDelay(config: config)) ?? 2)
-        delay.widthAnchor.constraint(equalToConstant: 170).isActive = true
-        addRow("长按等待时间", "达到所选时长才开始录音。提前松开或拖选文字不会启动；空白处问 AI 也使用这个时间。", control: delay)
-
-        let translate = VPToggle(theme: theme, target: self, action: #selector(mouseTranslationEnabledChanged(_:)))
-        translate.setOn(config.bool(forKey: MouseHoldPreferences.translationEnabledKey, defaultValue: true), animated: false)
-        translate.setAccessibilityLabel("右上滑动翻译")
-        addRow("右上滑动翻译", "录音开始后向右上滑动，浮窗出现目标语言；移回按下点附近可恢复默认输出。", control: translate)
-
-        let language = NSPopUpButton(frame: .zero, pullsDown: false)
-        language.font = .systemFont(ofSize: 12.5)
-        language.target = self
-        language.action = #selector(mouseTranslationLanguageChanged(_:))
-        language.setAccessibilityLabel("手势翻译目标语言")
-        let languages = OutputLanguage.configured(config: config)
-        for item in languages {
-            language.addItem(withTitle: item.name)
-            language.lastItem?.representedObject = item.id
-        }
-        language.selectItem(at: languages.firstIndex { $0.id == MouseHoldPreferences.translationLanguage(config: config).id } ?? 0)
-        language.widthAnchor.constraint(equalToConstant: 170).isActive = true
-        addRow("翻译目标语言", "只用于本次右上手势，不更改默认输出语言。更多自定义语言可在「探索 → 输出语言」添加。", control: language)
-
-        let help = label("松手结束并输出译文；向下拖仍可锁定，其他方向拖远仍可取消。翻译需要开启文本模型；失败时会提示并保留原文。",
-                         size: 12, weight: .regular, color: theme.text3)
-        help.maximumNumberOfLines = 0
-        help.lineBreakMode = .byWordWrapping
-        let footer = NSStackView(views: [help])
-        footer.edgeInsets = NSEdgeInsets(top: 4, left: 20, bottom: 16, right: 20)
-        rows.addArrangedSubview(footer)
-        footer.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
-        help.widthAnchor.constraint(equalTo: footer.widthAnchor, constant: -40).isActive = true
-        mount(rows, in: card)
-        return card
-    }
-
-    @objc private func mouseHoldDelayChanged(_ sender: NSPopUpButton) {
-        guard let value = sender.selectedItem?.representedObject as? String else { return }
-        config.save(value: value, forKey: MouseHoldPreferences.delayKey)
-        invalidate(.explore)
+    private func refreshDefaultLanguagePopup() {
+        let items = [VPDropdown.Item(value: "", title: "跟随说话语言")]
+            + OutputLanguage.configured().filter(\.enabled).map { VPDropdown.Item(value: $0.id, title: $0.name) }
+        defaultLanguagePopup?.setItems(items, selectedValue: config.string(forKey: OutputLanguage.defaultConfigKey) ?? "")
     }
 
     @objc private func mouseTranslationEnabledChanged(_ sender: VPToggle) {
         config.save(bool: sender.isOn, forKey: MouseHoldPreferences.translationEnabledKey)
-    }
-
-    @objc private func mouseTranslationLanguageChanged(_ sender: NSPopUpButton) {
-        guard let value = sender.selectedItem?.representedObject as? String else { return }
-        config.save(value: value, forKey: MouseHoldPreferences.translationLanguageKey)
-    }
-
-    /// 鼠标长按说话（实验功能）。开关只写配置，监听器每次按下时读取，无需通知重建。
-    private func makeMouseHoldToTalkCard() -> NSView {
-        let toggle = VPToggle(theme: theme, target: self, action: #selector(mouseHoldToTalkChanged(_:)))
-        toggle.setOn(MouseHoldToTalkSettings.isEnabled, animated: false)
-        toggle.setAccessibilityLabel("鼠标长按说话")
-        return makeExploreCard(id: "mouse", title: "鼠标长按说话",
-                               summary: "在输入框里按住鼠标说话，松开后自动输入。", control: toggle, demo: .mouseHold) {
-            self.makeExploreHelp("开始说话：在输入框上按住所设时长，看到浮窗再说话，松开即结束。等待时间在「设置 → 鼠标操作」选择。\n\n锁定录音：向下拖动，或移到胶囊内及边缘附近。绿光亮起后松手继续说，点 ✓ 完成、× 取消。\n\n翻译：录音开始后向右上滑动，按设置中的目标语言翻译；移回起点附近恢复默认输出。锁定后胶囊拖动仍用于取消。\n\n拖开取消：按住鼠标往其他方向拖远，红光亮起后松手取消；移回胶囊可恢复锁定。锁定后，也可重新按住胶囊向外拖动取消。普通移动鼠标不会取消录音。\n\n微信：仅在聊天主窗口底部输入区域的左半部分生效，会接管微信自带的按住语音输入。触控板不建议开启。")
-        }
+        mouseTranslationLanguagePopup?.isEnabled = sender.isOn
     }
 
     // MARK: 输出语言
 
-    /// 默认输出语言：不管说什么语言都翻成它。开着时录音胶囊常驻语言标签，说口令可临时切换。
-    private func makeDefaultOutputLanguageRow() -> NSView {
-        let title = label("默认输出语言", size: 13, weight: .medium, color: theme.text)
-        let desc = label("固定翻译成一种语言，或选择跟随说话语言。", size: 12, weight: .regular, color: theme.text3)
-        desc.maximumNumberOfLines = 0
-
-        var items: [VPDropdown.Item] = [VPDropdown.Item(value: "", title: "跟随说话语言")]
-        for language in OutputLanguage.configured() where language.enabled {
-            items.append(VPDropdown.Item(value: language.id, title: language.name))
-        }
-        let current = config.string(forKey: OutputLanguage.defaultConfigKey) ?? ""
-        let popup = VPDropdown(items: items, selectedValue: items.contains { $0.value == current } ? current : "",
-                               trackBg: theme.card,
-                               trackBorder: Self.dropdownBorder,
-                               textColor: theme.text, chevronColor: theme.text3)
-        popup.onSelect = { [weak self] value in
-            self?.config.save(value: value, forKey: OutputLanguage.defaultConfigKey)
-        }
-        popup.widthAnchor.constraint(equalToConstant: 150).isActive = true
-
-        let textStack = NSStackView()
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 2
-        textStack.addArrangedSubview(title)
-        textStack.addArrangedSubview(desc)
-        textStack.setHuggingPriority(.defaultLow, for: .horizontal)
-
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 16
-        row.edgeInsets = NSEdgeInsets(top: 4, left: 0, bottom: 4, right: 0)
-        row.distribution = .fill
-        row.addArrangedSubview(textStack)
-        row.addArrangedSubview(NSView())
-        row.addArrangedSubview(popup)
-        return row
-    }
-
-    private func makeOutputLanguageCommandRow() -> NSView {
-        let title = label("语音口令", size: 13, weight: .medium, color: theme.text)
-        let desc = label("说「用英文」或「翻译成日文」，临时切换本次输出。", size: 12, weight: .regular, color: theme.text3)
-        desc.maximumNumberOfLines = 0
-        let master = VPToggle(theme: theme, target: self, action: #selector(outputLanguageCommandEnabledChanged(_:)))
-        master.setOn(config.bool(forKey: OutputLanguage.commandEnabledConfigKey, defaultValue: true), animated: false)
-        master.setAccessibilityLabel("语音口令")
-        let textStack = NSStackView()
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 2
-        textStack.addArrangedSubview(title)
-        textStack.addArrangedSubview(desc)
-        textStack.setHuggingPriority(.defaultLow, for: .horizontal)
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 16
-        row.edgeInsets = NSEdgeInsets(top: 4, left: 0, bottom: 4, right: 0)
-        row.distribution = .fill
-        row.addArrangedSubview(textStack)
-        row.addArrangedSubview(NSView())
-        row.addArrangedSubview(master)
-        return row
-    }
-
-    /// 语言开关、触发词和添加语言沿用原配置，默认收起。
-    private func makeOutputLanguageCommandOptions() -> NSView {
+    /// 每种语言一行：名称、触发它的口令、开关；自己加的语言可以移除。
+    private func makeOutputLanguageEditor() -> NSView {
         outputLanguagePhraseFields = [:]
-        let column = NSStackView()
-        column.orientation = .vertical
-        column.alignment = .leading
-        column.spacing = 12
-        let help = makeExploreHelp("在句首或句尾加上口令，这一次就用指定语言输出。句首说完口令后稍停一下。开启固定语言时，胶囊会显示对应语言标签。翻译需要开启 AI 润色。")
-        column.addArrangedSubview(help)
-        help.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
-
-        // 语言：一排小圆片，黑底 = 开着，点一下切换
-        let chips = NSStackView()
-        chips.orientation = .horizontal
-        chips.alignment = .centerY
-        chips.spacing = 8
-        let chipLabel = label("语言", size: 12.5, weight: .medium, color: theme.text3)
-        chipLabel.widthAnchor.constraint(equalToConstant: 40).isActive = true
-        chips.addArrangedSubview(chipLabel)
-        let languages = OutputLanguage.configured()
-        for language in languages {
-            let chip = VPButton(title: language.name, style: language.enabled ? .primary : .secondary, size: .small, theme: theme,
-                                target: self, action: #selector(outputLanguageChipTapped(_:)))
-            chip.identifier = NSUserInterfaceItemIdentifier(language.id)
-            chip.toolTip = "说「\(language.phrases.first ?? "用" + language.name)」这一句就用\(language.name)输出"
-            chips.addArrangedSubview(chip)
+        func line(_ name: NSView, _ rest: [NSView]) -> NSView {
+            name.widthAnchor.constraint(equalToConstant: 88).isActive = true
+            return Form.wide(Form.hstack([name] + rest, spacing: 10), vertical: 7)
         }
-        column.addArrangedSubview(chips)
-
-        // 高级：自定义触发词 / 添加语言，默认收起
-        let disclosure = VPButton(title: outputLanguageAdvancedExpanded ? "收起自定义触发词" : "自定义触发词…", style: .secondary, size: .small, theme: theme,
-                                  target: self, action: #selector(outputLanguageAdvancedToggled))
-        column.addArrangedSubview(disclosure)
-
-        if outputLanguageAdvancedExpanded {
-            for language in languages {
-                let row = NSStackView()
-                row.orientation = .horizontal
-                row.alignment = .centerY
-                row.spacing = 10
-                let name = label(language.name, size: 12.5, weight: .medium, color: theme.text2)
-                name.widthAnchor.constraint(equalToConstant: 64).isActive = true
-                let field = makeTextField(language.phrases.joined(separator: "，"))
-                field.font = .systemFont(ofSize: 12)
-                field.placeholderString = "触发词，用逗号分隔"
-                field.identifier = NSUserInterfaceItemIdentifier("olang:" + language.id)
-                field.delegate = self
-                field.setContentHuggingPriority(.defaultLow, for: .horizontal)
-                outputLanguagePhraseFields[language.id] = field
-                row.addArrangedSubview(name)
-                row.addArrangedSubview(field)
-                if !language.isBuiltin {
-                    let remove = VPButton(title: "移除", style: .secondary, size: .small, theme: theme,
-                                          target: self, action: #selector(outputLanguageRemoveTapped(_:)))
-                    remove.identifier = NSUserInterfaceItemIdentifier(language.id)
-                    row.addArrangedSubview(remove)
-                }
-                column.addArrangedSubview(row)
-                row.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
+        var rows = OutputLanguage.configured().map { language -> NSView in
+            let field = makeTextField(language.phrases.joined(separator: "，"))
+            field.placeholderString = "口令，用逗号分隔"
+            field.identifier = NSUserInterfaceItemIdentifier("olang:" + language.id)
+            field.delegate = self
+            field.setAccessibilityLabel("\(language.name)的口令")
+            outputLanguagePhraseFields[language.id] = field
+            let toggle = VPToggle(label: language.name, isOn: language.enabled, target: self, action: #selector(outputLanguageToggled(_:)))
+            toggle.controlSize = .small
+            toggle.identifier = NSUserInterfaceItemIdentifier(language.id)
+            var controls: [NSView] = [field]
+            if !language.isBuiltin {
+                let remove = SymbolButton("minus.circle", label: "移除\(language.name)", target: self, action: #selector(outputLanguageRemoveTapped(_:)))
+                remove.identifier = NSUserInterfaceItemIdentifier(language.id)
+                controls.append(remove)
             }
-
-            let addRow = NSStackView()
-            addRow.orientation = .horizontal
-            addRow.alignment = .centerY
-            addRow.spacing = 10
-            let addLabel = label("添加语言", size: 12.5, weight: .medium, color: theme.text3)
-            addLabel.widthAnchor.constraint(equalToConstant: 64).isActive = true
-            let nameField = makeTextField("")
-            nameField.font = .systemFont(ofSize: 12)
-            nameField.placeholderString = "语言名，如 泰语"
-            nameField.widthAnchor.constraint(equalToConstant: 110).isActive = true
-            let phrasesField = makeTextField("")
-            phrasesField.font = .systemFont(ofSize: 12)
-            phrasesField.placeholderString = "触发词，不填则用「用泰语、翻译成泰语」"
-            phrasesField.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            let addButton = VPButton(title: "添加", style: .secondary, size: .small, theme: theme,
-                                     target: self, action: #selector(outputLanguageAddTapped))
-            outputLanguageAddNameField = nameField
-            outputLanguageAddPhrasesField = phrasesField
-            addRow.addArrangedSubview(addLabel)
-            addRow.addArrangedSubview(nameField)
-            addRow.addArrangedSubview(phrasesField)
-            addRow.addArrangedSubview(addButton)
-            column.addArrangedSubview(addRow)
-            addRow.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
+            return line(NSTextField(labelWithString: language.name), controls + [toggle])
         }
-
-        return column
+        let name = makeTextField("")
+        name.placeholderString = "如 泰语"
+        name.setAccessibilityLabel("要添加的语言")
+        let phrases = makeTextField("")
+        phrases.placeholderString = "口令，不填就用「用泰语」「翻译成泰语」"
+        phrases.setAccessibilityLabel("要添加的语言的口令")
+        outputLanguageAddNameField = name
+        outputLanguageAddPhrasesField = phrases
+        rows.append(line(name, [phrases, VPButton(title: "添加", target: self, action: #selector(outputLanguageAddTapped))]))
+        return Form.rows(rows, leadingSeparator: true)
     }
 
     @objc private func outputLanguageCommandEnabledChanged(_ sender: VPToggle) {
         config.save(bool: sender.isOn, forKey: OutputLanguage.commandEnabledConfigKey)
     }
 
-    @objc private func outputLanguageChipTapped(_ sender: NSButton) {
+    @objc private func outputLanguageToggled(_ sender: VPToggle) {
         guard let id = sender.identifier?.rawValue else { return }
         var list = OutputLanguage.configured()
         guard let index = list.firstIndex(where: { $0.id == id }) else { return }
-        list[index].enabled.toggle()
+        list[index].enabled = sender.isOn
         OutputLanguage.save(list)
         // 默认语言被关掉了 → 回到跟随
-        if !list[index].enabled, config.string(forKey: OutputLanguage.defaultConfigKey) == id {
+        if !sender.isOn, config.string(forKey: OutputLanguage.defaultConfigKey) == id {
             config.save(value: "", forKey: OutputLanguage.defaultConfigKey)
         }
-        invalidate(.explore)
-    }
-
-    @objc private func outputLanguageAdvancedToggled() {
-        outputLanguageAdvancedExpanded.toggle()
-        invalidate(.explore)
+        refreshDefaultLanguagePopup()
     }
 
     private func saveOutputLanguagePhrases(id: String, text: String) {
@@ -5542,117 +3109,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         invalidate(.explore)
     }
 
-    private func makeHotkeySelectionCard() -> NSView {
-        let card = makeCard()
-        let title = label("开始录音快捷键", size: 14, weight: .medium, color: theme.text)
-        let desc = label("在 App 内选择，立即生效；无需到系统设置修改快捷键。", size: 12, weight: .regular, color: theme.text3)
-        desc.maximumNumberOfLines = 0
-        desc.lineBreakMode = .byWordWrapping
-        desc.preferredMaxLayoutWidth = 300
-        let textStack = NSStackView(views: [title, desc])
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 2
-        textStack.setHuggingPriority(.defaultLow, for: .horizontal)
-
-        let row = NSStackView(views: [textStack, NSView(), makeHotkeyPickerButton(fontSize: 14)])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 16
-        row.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 16, right: 20)
-        mount(row, in: card)
-        return card
-    }
-
-    private func makeHotkeyBehaviorCard() -> NSView {
-        let card = makeCard()
-
-        let title = label("单击快捷键开始/停止录音", size: 14, weight: .medium, color: theme.text)
-        let desc = label("开启后，仍可长按录音；短按一次会保持录音，再短按一次结束。", size: 12, weight: .regular, color: theme.text3)
-        desc.maximumNumberOfLines = 0
-
-        let toggle = VPToggle(theme: theme, target: self, action: #selector(tapToggleChanged(_:)))
-        toggle.setOn(RecordingHotkeyBehavior.isTapToggleEnabled, animated: false)
-        tapToggleCheckbox = toggle
-
-        let textStack = NSStackView()
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 2
-        textStack.addArrangedSubview(title)
-        textStack.addArrangedSubview(desc)
-        textStack.setHuggingPriority(.defaultLow, for: .horizontal)
-
-        let spacer = NSView()
-        spacer.translatesAutoresizingMaskIntoConstraints = false
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.distribution = .fill
-        row.spacing = 16
-        row.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 16, right: 20)
-        row.addArrangedSubview(textStack)
-        row.addArrangedSubview(spacer)
-        row.addArrangedSubview(toggle)
-
-        mount(row, in: card)
-        return card
-    }
-
-    private func makeAudioCard() -> NSView {
-        let card = makeCard()
-        let mgr = MicrophoneManager.shared
-
-        let l = label("麦克风", size: 14, weight: .medium, color: theme.text)
-        let s = label("选择录音用的麦克风。如果没有声音输入，可以试试切换。", size: 12, weight: .regular, color: theme.text3)
-        s.maximumNumberOfLines = 0
-        s.preferredMaxLayoutWidth = 320
-
-        let currentLbl = label(mgr.displayName(), size: 13, weight: .regular, color: theme.text2)
-        currentLbl.alignment = .right
-        currentLbl.maximumNumberOfLines = 1
-        currentLbl.lineBreakMode = .byTruncatingTail
-        currentLbl.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let chevron = label("›", size: 18, weight: .regular, color: theme.text3)
-
-        let textStack = NSStackView()
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 2
-        textStack.addArrangedSubview(l)
-        textStack.addArrangedSubview(s)
-        textStack.setHuggingPriority(.defaultLow, for: .horizontal)
-
-        let rightStack = NSStackView()
-        rightStack.orientation = .horizontal
-        rightStack.alignment = .centerY
-        rightStack.spacing = 6
-        rightStack.addArrangedSubview(currentLbl)
-        rightStack.addArrangedSubview(chevron)
-
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.distribution = .fill
-        row.spacing = 12
-        row.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 16, right: 20)
-        row.addArrangedSubview(textStack)
-        row.addArrangedSubview(NSView())
-        row.addArrangedSubview(rightStack)
-
-        let click = NSClickGestureRecognizer(target: self, action: #selector(openMicrophonePicker))
-        row.addGestureRecognizer(click)
-
-        mount(row, in: card)
-        return card
-    }
-
     @objc private func openMicrophonePicker() {
         guard let host = window else { return }
-        let picker = MicrophonePickerSheet(theme: theme)
+        let picker = MicrophonePickerSheet()
         activeMicrophonePicker = picker
         picker.present(over: host) { [weak self] in
             self?.invalidate(.settings)
@@ -5660,66 +3119,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
     }
 
-    private func makePermissionsCard() -> NSView {
-        let card = makeCard()
-        let micInfo = micStatusInfo()
-        let accessOK = AXIsProcessTrusted()
-        let rows: [(String, String, Selector)] = [
-            ("麦克风", micInfo.ok ? "已允许，可录音" : "未允许，请到系统设置开启", #selector(openMicrophoneSettings)),
-            ("辅助功能", accessOK ? "已允许，可自动粘贴" : "未允许，只能复制到剪贴板", #selector(openAccessibilitySettings)),
-        ]
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 0
-        for (i, r) in rows.enumerated() {
-            stack.addArrangedSubview(makePermissionRow(label: r.0, sub: r.1, action: r.2))
-            if i < rows.count - 1 {
-                stack.addArrangedSubview(makeHairline(insetH: 18))
-            }
-        }
-        for v in stack.arrangedSubviews {
-            v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        }
-        mount(stack, in: card)
-        return card
-    }
-
-    private func makePermissionRow(label labelText: String, sub: String, action: Selector) -> NSView {
-        let l = label(labelText, size: 14, weight: .medium, color: theme.text)
-        let s = label(sub, size: 12, weight: .regular, color: theme.text3)
-        s.maximumNumberOfLines = 0
-        s.lineBreakMode = .byWordWrapping
-        let btn = VPButton(title: "系统设置 →", style: .secondary, size: .small,
-                           theme: theme, target: self, action: action)
-        btn.setContentHuggingPriority(.required, for: .horizontal)
-        btn.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        let textStack = NSStackView()
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 2
-        textStack.addArrangedSubview(l)
-        textStack.addArrangedSubview(s)
-        textStack.setHuggingPriority(.defaultLow, for: .horizontal)
-        textStack.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        s.widthAnchor.constraint(equalTo: textStack.widthAnchor).isActive = true
-
-        let row = NSView()
-        row.translatesAutoresizingMaskIntoConstraints = false
-        textStack.translatesAutoresizingMaskIntoConstraints = false
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        row.addSubview(textStack)
-        row.addSubview(btn)
-        NSLayoutConstraint.activate([
-            textStack.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 20),
-            textStack.topAnchor.constraint(equalTo: row.topAnchor, constant: 16),
-            textStack.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -16),
-            textStack.trailingAnchor.constraint(equalTo: btn.leadingAnchor, constant: -12),
-            btn.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -20),
-            btn.centerYAnchor.constraint(equalTo: row.centerYAnchor)
-        ])
-        return row
+    private func makePermissionRow(_ title: String, granted: Bool, detail: String, action: Selector) -> NSView {
+        let icon = granted ? Form.symbol("checkmark.circle.fill", color: theme.ok, label: "已允许")
+            : Form.symbol("exclamationmark.triangle.fill", color: .systemOrange, label: "未允许")
+        return Form.row(symbol: icon, title, detail: (granted ? "已允许 · " : "未允许 · ") + detail,
+                        control: VPButton(title: "打开系统设置…", target: self, action: action))
     }
 
     /// Persist the model-tab field values to the local config file.
@@ -5738,18 +3142,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         if let f = geminiAPIKeyField {
             secretOK = config.saveSecret(f.stringValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "gemini_api_key") && secretOK
         }
-        // DashScope Key 在识别(百炼)和优化(通义千问)共用同一 config key，取两处非空的
-        let dsBailian = bailianKeyField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let dsPolish = dashscopeAPIKeyField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if bailianKeyField != nil || dashscopeAPIKeyField != nil {
-            secretOK = config.saveSecret(!dsBailian.isEmpty ? dsBailian : dsPolish, forKey: "dashscope_api_key") && secretOK
+        // 识别（百炼）和整理（千问）共用同一个 DashScope Key，页面上只会有一个输入框
+        if let f = dashscopeAPIKeyField {
+            secretOK = config.saveSecret(f.stringValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "dashscope_api_key") && secretOK
         }
         secretOK = persistAzureFields() && secretOK
-        config.save(values: ["polish_provider": polishProviderControl.map { polishProvider(forSegment: $0.selectedSegment) } ?? "qwen"])
         if !secretOK {
             presentHistoryActionResult(success: false, message: "API Key 保存到钥匙串失败，请重试")
         }
-        // 首页"语音识别 / AI 润色"健康卡依赖这些配置
+        // 首页的状态依赖这些配置
         invalidate(.home)
         return secretOK
     }
@@ -5778,17 +3179,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
                     guard self.completeConnectionCheck(check, scope: "asr", succeeded: succeeded, label: self.asrTestResultLabel) else { return }
                     switch result {
                     case .success:
-                        self.setTestResult(self.asrTestResultLabel, ok: true, text: "✓ 连接成功")
+                        self.setTestResult(self.asrTestResultLabel, ok: true, text: "连接成功")
                     case .failure(let error):
                         // 只有服务端明确判"静音/无语音"（火山 20000003 / 百炼空结果）才算通过——
                         // 说明鉴权、服务开通、网络全链路都通了，只是我们发的确实是静音。
                         // 其它一律如实报错。以前把"非鉴权错误"都当"凭证有效"，
-                        // 结果账号没开通极速版（45000030 resource not granted）也显示 ✓，用户真录音才红框。
+                        // 结果账号没开通极速版（45000030 resource not granted）也显示成功，用户真录音才红框。
                         if case CloudASRTranscriber.TranscriptionError.noSpeech? = error as? CloudASRTranscriber.TranscriptionError {
-                            self.setTestResult(self.asrTestResultLabel, ok: true, text: "✓ 连接成功")
+                            self.setTestResult(self.asrTestResultLabel, ok: true, text: "连接成功")
                         } else {
                             self.setTestResult(self.asrTestResultLabel, ok: false,
-                                               text: "✗ " + Self.shortError(error))
+                                               text: Self.shortError(error))
                         }
                     }
                 }
@@ -5797,8 +3198,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     @objc private func testPolishConnection() {
-        let provider = polishProviderControl.map { polishProvider(forSegment: $0.selectedSegment) } ?? "qwen"
-        guard provider != "none" else { return }
+        guard polishProvider != "none" else { return }
         guard persistModelFields() else { return }
         let check = connectionChecks.begin(scope: "polish", fingerprint: connectionFingerprint("polish"))
         polishTestButton?.isEnabled = false
@@ -5815,10 +3215,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
                     guard self.completeConnectionCheck(check, scope: "polish", succeeded: succeeded, label: self.polishTestResultLabel) else { return }
                     switch result {
                     case .success:
-                        self.setTestResult(self.polishTestResultLabel, ok: true, text: "✓ 连接成功")
+                        self.setTestResult(self.polishTestResultLabel, ok: true, text: "连接成功")
                     case .failure(let error):
                         self.setTestResult(self.polishTestResultLabel, ok: false,
-                                           text: "✗ " + Self.shortError(error))
+                                           text: Self.shortError(error))
                     }
                 }
             }
@@ -5835,26 +3235,25 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             persistModelFields()
             return
         }
-        // 识别(百炼)与优化(通义千问)的 DashScope Key 框联动，保持一致
-        if field === bailianKeyField {
-            dashscopeAPIKeyField?.stringValue = field.stringValue
-            // 识别百炼填了 key → 优化通义千问那边切到「已复用」
-            DispatchQueue.main.async { [weak self] in
-                guard let self, let seg = self.polishProviderControl else { return }
-                self.refreshPolishKeyField(for: polishProvider(forSegment: seg.selectedSegment))
-            }
-        } else if field === dashscopeAPIKeyField {
-            bailianKeyField?.stringValue = field.stringValue
-        }
-        let modelFields: [NSTextField?] = [bigASRAPIKeyField, bailianKeyField,
-                                           dashscopeAPIKeyField, arkAPIKeyField, geminiAPIKeyField]
+        let modelFields: [NSTextField?] = [bigASRAPIKeyField, dashscopeAPIKeyField, arkAPIKeyField, geminiAPIKeyField]
         guard modelFields.contains(where: { $0 === field }) else { return }
         persistModelFields()
     }
 
-    private func setTestResult(_ label: NSTextField?, ok: Bool, text: String) {
-        label?.textColor = ok ? theme.ok : theme.danger
-        label?.stringValue = text
+    /// 结果用图标加文字表示，并读给 VoiceOver。
+    private func setTestResult(_ label: NSTextField?, ok: Bool, text: String, announces: Bool = true) {
+        guard let label else { return }
+        let icon = NSTextAttachment()
+        icon.image = NSImage(systemSymbolName: ok ? "checkmark.circle.fill" : "xmark.octagon.fill", accessibilityDescription: ok ? "成功" : "失败")?
+            .withSymbolConfiguration(.init(paletteColors: [.white, ok ? theme.ok : theme.danger]))
+        let line = NSMutableAttributedString(attachment: icon)
+        line.append(NSAttributedString(string: "  " + text))
+        line.addAttributes([.font: label.font as Any, .foregroundColor: NSColor.labelColor], range: NSRange(location: 0, length: line.length))
+        label.attributedStringValue = line
+        if announces {
+            NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                                 userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        }
     }
 
     private static func errorMessage(_ error: Error) -> String {
@@ -5876,22 +3275,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     @objc private func mouseHoldToTalkChanged(_ sender: VPToggle) {
         config.save(bool: sender.isOn, forKey: MouseHoldToTalkSettings.enabledKey)
-        invalidate(.settings, .explore)
     }
 
     @objc private func mouseHoldAskChanged(_ sender: VPToggle) {
         config.save(bool: sender.isOn, forKey: MouseHoldToTalkSettings.askEnabledKey)
-    }
-
-    /// 长按问 AI：在正文、空白处长按 → 问题交给 AI，答案弹在旁边
-    private func makeMouseHoldAskCard() -> NSView {
-        let toggle = VPToggle(theme: theme, target: self, action: #selector(mouseHoldAskChanged(_:)))
-        toggle.setOn(MouseHoldToTalkSettings.isAskEnabled, animated: false)
-        toggle.setAccessibilityLabel("随时问 AI")
-        return makeExploreCard(id: "ask", title: "随时问 AI",
-                               summary: "在空白处按住说话，让 AI 帮你解答。", control: toggle, demo: .ask) {
-            self.makeExploreHelp("开始提问：在页面空白处按住鼠标左键说出问题，松开后显示回答。输入框、按钮和链接不触发提问。\n\n继续追问：按住回答面板继续说话，AI 会结合当前话题回答。\n\n管理浮窗：点图钉可固定回答；未固定时，点外面会收起，鼠标移回可展开。回答支持复制。\n\n查看记录：对话保存在「历史记录」中，同一话题的多轮问答合并展示。\n\n所用模型：使用「模型」中配置的润色模型；千问支持联网搜索。")
-        }
     }
 
     @objc private func tapToggleChanged(_ sender: VPToggle) {
@@ -5923,30 +3310,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         historyEntries = allHistoryEntries
         historyVisibleCount = 0
         historyFooter = nil
+        historyDay = nil
         cardActionContainers.removeAll()
         cardOutputLabels.removeAll()
         cardViews.removeAll()
         processingIndex = nil
 
-        let header = makePageHeaderRow(
-            eyebrow: "TYPCHO / 历史记录",
-            title: "历史记录",
-            sub: "文字与音频都只存在本机，没有中间商。重新转写会把音频发送到你配置的识别服务商并产生费用。",
-            buttonTitle: "清空历史",
-            buttonStyle: .danger,
-            buttonAction: #selector(clearHistory),
-            secondaryTitle: "导出…",
-            secondaryAction: #selector(exportHistory)
-        )
-        stack.addArrangedSubview(header)
-        stack.setCustomSpacing(14, after: header)
-
-        let retentionCard = makeHistoryRetentionCard()
-        stack.addArrangedSubview(retentionCard)
-        stack.setCustomSpacing(20, after: retentionCard)
-
-        if allHistoryEntries.isEmpty {
-            stack.addArrangedSubview(makeEmptyState("还没有历史记录。完成一次语音输入后，这里会显示最近的转写结果。"))
+        guard !allHistoryEntries.isEmpty else {
+            stack.addArrangedSubview(Form.emptyState(symbol: "waveform", title: "还没有历史记录",
+                                                     detail: "完成一次语音输入后，文字和录音会出现在这里。"))
             return
         }
 
@@ -5976,218 +3348,127 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
                     group.append(j); j += 1
                 }
                 let card = makeAskHistoryCard(indices: group)
-                stack.addArrangedSubview(card)
-                card.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+                addHistoryRow(card, time: entry.time)
                 for g in group { cardViews[g] = card }
                 i = j
                 last = max(last, j)
             } else {
                 let card = makeHistoryCard(entry: entry, index: i)
-                stack.addArrangedSubview(card)
-                card.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+                addHistoryRow(card, time: entry.time)
                 cardViews[i] = card
                 i += 1
             }
         }
         historyVisibleCount = last
 
-        if historyVisibleCount < allHistoryEntries.count {
-            let footer = makeHistoryFooter()
-            stack.addArrangedSubview(footer)
-            footer.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-            historyFooter = footer
+        let footer = makeHistoryFooter()
+        stack.addArrangedSubview(footer)
+        footer.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        historyFooter = footer
+    }
+
+    /// 同一天的记录放在一个分组里，用分隔线隔开；换了一天就新开一组。
+    private func addHistoryRow(_ row: NSView, time: String) {
+        guard let stack = historyContentStack else { return }
+        let day = HistoryTimeLabel.day(time)
+        if historyDay?.title != day {
+            let rows = Form.vstack([], spacing: 0)
+            let box = FormGroupBox()
+            Form.pin(rows, to: box)
+            let section = Form.section(day, body: box)
+            stack.addArrangedSubview(section)
+            section.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            historyDay = (day, rows)
+        } else if let rows = historyDay?.rows {
+            let line = Form.separator()
+            rows.addArrangedSubview(line)
+            line.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
         }
+        guard let rows = historyDay?.rows else { return }
+        rows.addArrangedSubview(row)
+        row.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
     }
 
     private func makeHistoryFooter() -> NSView {
-        let v = NSView()
-        let l = label("已显示 \(historyVisibleCount) / \(allHistoryEntries.count) · 继续向下滚动加载更多",
-                       size: 11, weight: .regular, color: theme.text3)
-        l.alignment = .center
-        l.translatesAutoresizingMaskIntoConstraints = false
-        v.addSubview(l)
-        NSLayoutConstraint.activate([
-            l.topAnchor.constraint(equalTo: v.topAnchor, constant: 14),
-            l.bottomAnchor.constraint(equalTo: v.bottomAnchor, constant: -8),
-            l.centerXAnchor.constraint(equalTo: v.centerXAnchor),
-            l.leadingAnchor.constraint(greaterThanOrEqualTo: v.leadingAnchor, constant: 16),
-            l.trailingAnchor.constraint(lessThanOrEqualTo: v.trailingAnchor, constant: -16),
-        ])
-        return v
+        let isEnd = historyVisibleCount >= allHistoryEntries.count
+        let text = Form.note(isEnd ? "文字和录音只存在这台 Mac。重试时会把录音重新发给识别服务商。"
+                                   : "已显示 \(historyVisibleCount) / \(allHistoryEntries.count)")
+        text.alignment = .center
+        return text
     }
 
+    /// 一条记录：时刻和 App、操作按钮、整理后的文字；原文默认收起，但随时能一键复制。
     private func makeHistoryCard(entry: AIPolisher.PolishLog, index: Int) -> NSView {
-        let card = makeCard()
-
-        let time = label(formatHistoryTime(entry.time), size: 12, weight: .regular, color: theme.text3)
-        let appPill = makePill(text: entry.app)
         let isProcessing = (index == processingIndex)
-
-        // 弹性占位：吸收多余宽度，把右侧内容顶到最右
-        let spacer = NSView()
-        spacer.translatesAutoresizingMaskIntoConstraints = false
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        spacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        for v in [time, appPill] {
-            v.setContentHuggingPriority(.required, for: .horizontal)
-            v.setContentCompressionResistancePriority(.required, for: .horizontal)
-        }
-
         // 右侧操作区：可就地在「按钮」与「转圈」之间切换，不重建整页
-        let actions = NSStackView()
-        actions.orientation = .horizontal
-        actions.alignment = .centerY
-        actions.spacing = 8
+        let actions = Form.hstack([], spacing: 2)
         cardActionContainers[index] = actions
         fillHistoryActions(actions, index: index, processing: isProcessing)
 
-        let metaRow = NSStackView()
-        metaRow.orientation = .horizontal
-        metaRow.alignment = .centerY
-        metaRow.distribution = .fill
-        metaRow.spacing = 8
-        metaRow.addArrangedSubview(time)
-        metaRow.addArrangedSubview(appPill)
-        metaRow.addArrangedSubview(spacer)
-        metaRow.addArrangedSubview(actions)
-
         // 处理中时正文暗显，提示"正在基于这条重做"。空记录（没录到音频 / 识别为空）显示灰色占位。
         let isEmptyEntry = entry.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let output = makeWrappingLabel(
-            historyOutputText(entry),
-            size: 14, weight: .regular,
-            color: (isProcessing || isEmptyEntry) ? theme.text3 : theme.text, selectable: !isEmptyEntry)
+        let output = makeWrappingLabel(historyOutputText(entry), color: (isProcessing || isEmptyEntry) ? theme.text2 : theme.text,
+                                       selectable: !isEmptyEntry)
         cardOutputLabels[index] = output
 
-        // 只在润色发生时（输出 != 原文）显示原文，避免重复
-        let polished = entry.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            != entry.asr.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 16, right: 20)
-        stack.addArrangedSubview(metaRow)
-        stack.addArrangedSubview(output)
-        stack.setCustomSpacing(12, after: output)
-
-        var widthConstrainedViews: [NSView] = [metaRow, output]
-        if let routing = entry.asrRouting {
-            let source = makeWrappingLabel(routing.summary, size: 11, weight: .regular, color: theme.text3)
-            stack.addArrangedSubview(source)
-            widthConstrainedViews.append(source)
+        var parts = [makeHistoryMeta([HistoryTimeLabel.time(entry.time), entry.app], actions: actions), output]
+        // 只在整理发生时（输出 != 原文）给出原文，避免重复
+        let original = entry.asr.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !original.isEmpty, original != entry.output.trimmingCharacters(in: .whitespacesAndNewlines) {
+            parts.append(makeHistoryOriginal(entry.asr, index: index))
         }
-
-        if polished && !entry.asr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let dashed = DashedDivider()
-            dashed.color = theme.sep
-            dashed.translatesAutoresizingMaskIntoConstraints = false
-            dashed.heightAnchor.constraint(equalToConstant: 1).isActive = true
-
-            let caption = label("原文", size: 12, weight: .medium, color: theme.text3)
-            let gap = NSView()
-            gap.translatesAutoresizingMaskIntoConstraints = false
-            gap.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            let copyRaw = VPButton(title: "复制原文", style: .secondary, size: .small,
-                                   theme: theme, target: self, action: #selector(copyHistoryOriginal(_:)))
-            copyRaw.tag = index
-            copyRaw.setContentHuggingPriority(.required, for: .horizontal)
-            let rawHeader = NSStackView(views: [caption, gap, copyRaw])
-            rawHeader.orientation = .horizontal
-            rawHeader.alignment = .centerY
-            let asr = makeWrappingLabel(entry.asr, size: 12, weight: .regular, color: theme.text3, mono: true, selectable: true)
-
-            stack.addArrangedSubview(dashed)
-            stack.addArrangedSubview(rawHeader)
-            stack.addArrangedSubview(asr)
-            stack.setCustomSpacing(8, after: dashed)
-            stack.setCustomSpacing(4, after: rawHeader)
-            widthConstrainedViews.append(contentsOf: [dashed, rawHeader, asr])
-        }
-
-        for v in widthConstrainedViews {
-            v.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40).isActive = true
-        }
-
-        mount(stack, in: card)
-        return card
+        if let routing = entry.asrRouting { parts.append(makeWrappingLabel(routing.summary, style: .callout, color: theme.text2)) }
+        return makeHistoryRow(parts) { [weak self] in self?.historyMenu(for: index) }
     }
 
-    /// 问 AI 的一段对话（一到多轮）：时间 · 「问 AI」· 所在 App；正文按轮次排：问题（蓝色小竖条）+ 回答（纯文本）
+    private func makeHistoryRow(_ parts: [NSView], menu: @escaping () -> NSMenu?) -> NSView {
+        let column = Form.vstack(parts, spacing: 8)
+        for view in parts { view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true }
+        let row = ContextMenuView()
+        row.makeMenu = menu
+        Form.pin(column, to: row, insets: NSEdgeInsets(top: 10, left: Form.inset, bottom: 14, right: Form.inset - 6))
+        return row
+    }
+
+    private func makeHistoryMeta(_ words: [String], actions: NSView) -> NSView {
+        let text = Form.value(words.filter { !$0.isEmpty }.joined(separator: " · "))
+        text.font = .monospacedDigitSystemFont(ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .regular)
+        return Form.hstack([text, Form.spacer(), actions])
+    }
+
+    private func makeHistoryOriginal(_ text: String, index: Int) -> NSView {
+        let body = makeWrappingLabel(text, color: theme.text2, selectable: true)
+        body.isHidden = true
+        let toggle = DisclosureButton("原文") { body.isHidden = !$0 }
+        let copy = VPButton(title: "复制原文", size: .small, target: self, action: #selector(copyHistoryOriginal(_:)))
+        copy.tag = index
+        let header = Form.hstack([toggle, copy], spacing: 10)
+        let column = Form.vstack([header, body], spacing: 6)
+        column.detachesHiddenViews = true
+        body.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
+        return column
+    }
+
+    /// 问 AI 的一段对话（一到多轮）：正文按轮次排，问题加粗、回答用正文（纯文本）
     /// indices 为 allHistoryEntries 里从新到旧的下标，展示时按时间正序
     private func makeAskHistoryCard(indices: [Int]) -> NSView {
-        let card = makeCard()
         let newest = allHistoryEntries[indices[0]]
         let turns = indices.reversed().map { allHistoryEntries[$0] }
+        let copy = SymbolButton("doc.on.doc", label: "复制回答", target: self, action: #selector(copyAskAnswer(_:)))
+        let more = SymbolButton("ellipsis.circle", label: "更多操作", target: self, action: #selector(showAskHistoryActions(_:)))
+        for button in [copy, more] { button.tag = indices[0] }
 
-        let time = label(formatHistoryTime(newest.time), size: 12, weight: .regular, color: theme.text3)
-        let askPill = makePill(text: turns.count > 1 ? "问 AI · \(turns.count) 轮" : "问 AI")
-        let appPill = makePill(text: newest.app)
-        let spacer = NSView()
-        spacer.translatesAutoresizingMaskIntoConstraints = false
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        spacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        for v in [time, askPill, appPill] {
-            v.setContentHuggingPriority(.required, for: .horizontal)
-            v.setContentCompressionResistancePriority(.required, for: .horizontal)
-        }
-        let copy = VPButton(title: "复制回答", style: .secondary, size: .small,
-                            theme: theme, target: self, action: #selector(copyAskAnswer(_:)))
-        copy.tag = indices[0]
-        let more = VPButton(title: "···", style: .icon, size: .small,
-                            theme: theme, target: self, action: #selector(showAskHistoryActions(_:)))
-        more.tag = indices[0]
-        for v in [copy, more] {
-            v.setContentHuggingPriority(.required, for: .horizontal)
-            v.setContentCompressionResistancePriority(.required, for: .horizontal)
-        }
-        let metaRow = NSStackView(views: [time, askPill, appPill, spacer, copy, more])
-        metaRow.orientation = .horizontal
-        metaRow.alignment = .centerY
-        metaRow.distribution = .fill
-        metaRow.spacing = 8
-
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
-        stack.addArrangedSubview(metaRow)
-        stack.setCustomSpacing(14, after: metaRow)
-        var widthConstrained: [NSView] = [metaRow]
-
-        let askBlue = NSColor(red: 0.25, green: 0.52, blue: 1.0, alpha: 1)
-        for (k, turn) in turns.enumerated() {
-            // 问题：左侧 3pt 蓝色竖条（与回答面板同款）
-            let bar = NSView()
-            bar.wantsLayer = true
-            bar.layer?.setAppearanceBackground(askBlue)
-            bar.layer?.cornerRadius = 1.5
-            bar.translatesAutoresizingMaskIntoConstraints = false
-            bar.widthAnchor.constraint(equalToConstant: 3).isActive = true
-            let q = makeWrappingLabel(turn.asr, size: 14, weight: .semibold, color: theme.text, selectable: true)
-            let qRow = NSStackView(views: [bar, q])
-            qRow.orientation = .horizontal
-            qRow.alignment = .top
-            qRow.spacing = 10
-            bar.heightAnchor.constraint(equalTo: qRow.heightAnchor).isActive = true
-            stack.addArrangedSubview(qRow)
-            stack.setCustomSpacing(8, after: qRow)
-            q.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40 - 13).isActive = true
-
+        var parts = [makeHistoryMeta([HistoryTimeLabel.time(newest.time), turns.count > 1 ? "问 AI（\(turns.count) 轮）" : "问 AI", newest.app],
+                                     actions: Form.hstack([copy, more], spacing: 2))]
+        for turn in turns {
             let plain = AnswerPanel.plainText(fromMarkdown: turn.output)
-            let a = makeWrappingLabel(plain.isEmpty ? "（没有回答）" : plain, size: 13.5, weight: .regular,
-                                      color: plain.isEmpty ? theme.text3 : theme.text2, selectable: !plain.isEmpty)
-            stack.addArrangedSubview(a)
-            widthConstrained.append(a)
-            if k < turns.count - 1 { stack.setCustomSpacing(18, after: a) }
+            let answer = makeWrappingLabel(plain.isEmpty ? "没有回答" : plain, color: plain.isEmpty ? theme.text2 : theme.text, selectable: !plain.isEmpty)
+            let question = makeWrappingLabel(turn.asr, weight: .semibold, color: theme.text, selectable: true)
+            let pair = Form.vstack([question, answer], spacing: 4)
+            for view in [question, answer] { view.widthAnchor.constraint(equalTo: pair.widthAnchor).isActive = true }
+            parts.append(pair)
         }
-        for v in widthConstrained {
-            v.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40).isActive = true
-        }
-        mount(stack, in: card)
-        return card
+        return makeHistoryRow(parts) { [weak self] in self?.askHistoryMenu(for: indices[0]) }
     }
 
     /// 同一话题（thread）的全部记录下标
@@ -6206,21 +3487,33 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     @objc private func showAskHistoryActions(_ sender: NSButton) {
-        let i = sender.tag
-        guard allHistoryEntries.indices.contains(i) else { return }
+        popUp(askHistoryMenu(for: sender.tag), below: sender)
+    }
+
+    private func askHistoryMenu(for index: Int) -> NSMenu? {
+        guard allHistoryEntries.indices.contains(index) else { return nil }
+        return makeMenu(tag: index, [
+            ("复制问题", #selector(copyAskQuestion(_:)), true), ("复制整段对话", #selector(copyAskThread(_:)), true), nil,
+            ("删除…", #selector(deleteAskThread(_:)), true),
+        ])
+    }
+
+    /// nil 是分隔线
+    private func makeMenu(tag: Int, _ items: [(title: String, action: Selector, enabled: Bool)?]) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        func add(_ title: String, _ sel: Selector) {
-            let it = NSMenuItem(title: title, action: sel, keyEquivalent: "")
-            it.target = self
-            it.tag = i
-            menu.addItem(it)
+        for item in items {
+            guard let item else { menu.addItem(.separator()); continue }
+            let entry = menu.addItem(withTitle: item.title, action: item.action, keyEquivalent: "")
+            entry.target = self
+            entry.tag = tag
+            entry.isEnabled = item.enabled
         }
-        add("复制问题", #selector(copyAskQuestion(_:)))
-        add("复制整段对话", #selector(copyAskThread(_:)))
-        menu.addItem(.separator())
-        add("删除这段对话", #selector(deleteAskThread(_:)))
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+        return menu
+    }
+
+    private func popUp(_ menu: NSMenu?, below button: NSView) {
+        menu?.popUp(positioning: nil, at: NSPoint(x: 0, y: button.isFlipped ? button.bounds.height + 4 : -4), in: button)
     }
 
     @objc private func copyAskQuestion(_ sender: NSMenuItem) {
@@ -6256,12 +3549,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private func historyOutputText(_ entry: AIPolisher.PolishLog) -> String {
         if entry.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "无内容" }
         if entry.asr.isEmpty && entry.output == "（这段录音识别失败，点右侧「···」→「重试」可重新识别）" {
-            return "（这段录音识别失败，点击「重试」可重新识别）"
+            return "这段录音识别失败，点「重试」重新识别"
         }
         return entry.output
     }
 
-    /// 处理中显示进度，否则直接显示「复制输出」「重试」「···」。
+    /// 处理中显示进度，否则直接显示「复制」「重试」「更多」。
     private func fillHistoryActions(_ actions: NSStackView, index: Int, processing: Bool) {
         actions.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if processing {
@@ -6272,37 +3565,25 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             spinner.widthAnchor.constraint(equalToConstant: 15).isActive = true
             spinner.heightAnchor.constraint(equalToConstant: 15).isActive = true
             spinner.startAnimation(nil)
-            let working = label(historyProcessingLabel, size: 12, weight: .medium, color: theme.accent)
-            working.setContentHuggingPriority(.required, for: .horizontal)
+            let working = Form.value(historyProcessingLabel)
             actions.addArrangedSubview(spinner)
             actions.addArrangedSubview(working)
         } else {
-            let copy = VPButton(title: "复制输出", style: .secondary, size: .small,
-                                theme: theme, target: self, action: #selector(copyHistoryOutput(_:)))
-            copy.tag = index
-
-            let retry = VPButton(title: "重试", style: .secondary, size: .small,
-                                 theme: theme, target: self, action: #selector(retryHistoryEntry(_:)))
-            retry.tag = index
+            let copy = SymbolButton("doc.on.doc", label: "复制", target: self, action: #selector(copyHistoryOutput(_:)))
+            let retry = SymbolButton("arrow.clockwise", label: "重试", target: self, action: #selector(retryHistoryEntry(_:)))
+            retry.isEnabled = false
             if allHistoryEntries.indices.contains(index) {
                 let entry = allHistoryEntries[index]
                 let hasAudio = audioStore.exists(entry.audioFile)
                 let hasText = !entry.asr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 retry.isEnabled = hasAudio || hasText
-                retry.toolTip = hasAudio ? "用当前模型重新识别并优化这段录音" : (hasText ? "用当前模型重新优化原文" : "没有可重试的音频或原文")
-            } else { retry.isEnabled = false }
-
-            let more = VPButton(title: "···", style: .icon, size: .small,
-                                theme: theme, target: self, action: #selector(showHistoryActions(_:)))
-            more.tag = index
-
-            for v in [copy, retry, more] {
-                v.setContentHuggingPriority(.required, for: .horizontal)
-                v.setContentCompressionResistancePriority(.required, for: .horizontal)
+                retry.toolTip = hasAudio ? "重试：用当前模型重新识别并整理这段录音" : (hasText ? "重试：用当前模型重新整理原文" : "没有可重试的录音或原文")
             }
-            actions.addArrangedSubview(copy)
-            actions.addArrangedSubview(retry)
-            actions.addArrangedSubview(more)
+            let more = SymbolButton("ellipsis.circle", label: "更多操作", target: self, action: #selector(showHistoryActions(_:)))
+            for button in [copy, retry, more] {
+                button.tag = index
+                actions.addArrangedSubview(button)
+            }
         }
     }
 
@@ -6344,43 +3625,39 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         confirmCopy(on: sender)
     }
 
-    /// 按钮短暂变成「已复制」，让人知道点到了。
+    /// 按钮短暂变成对勾或「已复制」，让人知道点到了。
     private func confirmCopy(on button: NSButton) {
         guard button.isEnabled else { return }
-        let title = button.title
-        button.title = "已复制"
+        let (title, image) = (button.title, button.image)
+        if button is SymbolButton {
+            button.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "已复制")
+        } else {
+            button.title = "已复制"
+        }
         button.isEnabled = false
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                             userInfo: [.announcement: "已复制", .priority: NSAccessibilityPriorityLevel.high.rawValue])
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak button] in
             button?.title = title
+            button?.image = image
             button?.isEnabled = true
         }
     }
 
     // MARK: - 历史条目操作（播放 / 导出 / 重润色 / 重转写 / 删除）
 
-    @objc private func showHistoryActions(_ sender: NSButton) {
-        let i = sender.tag
-        guard allHistoryEntries.indices.contains(i) else { return }
-        let hasAudio = audioStore.exists(allHistoryEntries[i].audioFile)
-        let hasText = !allHistoryEntries[i].asr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    @objc private func showHistoryActions(_ sender: NSButton) { popUp(historyMenu(for: sender.tag), below: sender) }
 
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        func add(_ title: String, _ sel: Selector, enabled: Bool) {
-            let it = NSMenuItem(title: title, action: sel, keyEquivalent: "")
-            it.target = self
-            it.tag = i
-            it.isEnabled = enabled
-            menu.addItem(it)
-        }
-        let hasOutput = !allHistoryEntries[i].output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        add("编辑文字…", #selector(editHistoryEntry(_:)), enabled: hasOutput || hasText)
-        menu.addItem(.separator())
-        add("导出音频…", #selector(exportHistoryAudio(_:)), enabled: hasAudio)
-        menu.addItem(.separator())
-        add("删除这条", #selector(deleteHistoryEntry(_:)), enabled: true)
-
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+    private func historyMenu(for index: Int) -> NSMenu? {
+        guard allHistoryEntries.indices.contains(index) else { return nil }
+        let entry = allHistoryEntries[index]
+        let hasText = !entry.asr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasOutput = !entry.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return makeMenu(tag: index, [
+            ("编辑文字…", #selector(editHistoryEntry(_:)), hasOutput || hasText),
+            ("导出录音…", #selector(exportHistoryAudio(_:)), audioStore.exists(entry.audioFile)), nil,
+            ("删除…", #selector(deleteHistoryEntry(_:)), true),
+        ])
     }
 
     @objc private func playHistoryAudio(_ sender: NSMenuItem) {
@@ -6499,10 +3776,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let polisher = AIPolisher()
         polisher.polishLogAppNameProvider = { entry.app }
         guard polisher.isPolishEnabled() else {
-            presentHistoryActionResult(success: false, message: "「语音优化」当前为「不优化」，无法重新润色。先去「模型」里选一个润色模型。")
+            presentHistoryActionResult(success: false, message: "「文字整理」现在是关闭的。先在「模型」页选一个服务商。")
             return
         }
-        beginInlineProcessing(index: index, label: "正在重新润色…")
+        beginInlineProcessing(index: index, label: "正在整理…")
         polisher.polishCloudASROutput(text: entry.asr) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self else { return }
@@ -6513,7 +3790,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
                     self.endInlineProcessingRepolish(index: index)
                 case .failure(let err):
                     self.endInlineProcessingRepolish(index: index)  // 恢复按钮（文本不变）
-                    self.presentHistoryActionResult(success: false, message: "重新润色失败：\(err.localizedDescription)")
+                    self.presentHistoryActionResult(success: false, message: "整理失败：\(err.localizedDescription)")
                 }
             }
         }
@@ -6523,8 +3800,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     /// 用于重新转写完成后刷新那一条（会同时改原文+输出、结构可能变，故整张卡重建而非只改 label）。
     /// 找不到该卡（极少见）则兜底退回整页刷新。
     private func refreshHistoryCardInPlace(index: Int) {
-        guard let stack = historyContentStack,
-              let old = cardViews[index],
+        guard let old = cardViews[index], let stack = old.superview as? NSStackView,
               let pos = stack.arrangedSubviews.firstIndex(of: old),
               allHistoryEntries.indices.contains(index) else {
             invalidate(.history)
@@ -6548,7 +3824,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
         // 先让转圈出现、再干重活：解密 + 解码 M4A 有明显耗时，放在主线程会把界面卡住，
         // 连转圈都出不来，用户以为"点了没反应"。
-        beginInlineProcessing(index: index, label: "正在重新转写…")
+        beginInlineProcessing(index: index, label: "正在识别…")
         let log: (String) -> Void = { [weak self] m in
             self?.settingsDelegate?.debugLog(m)
         }
@@ -6665,19 +3941,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
     }
 
-    /// 点「导出…」：在按钮下方弹出时间范围菜单（tag 即天数，0=全部）。
-    @objc private func exportHistory(_ sender: NSButton) {
-        let menu = NSMenu()
-        for (title, tag) in [("最近 7 天", 7), ("最近一个月", 30), ("全部", 0)] {
-            let item = NSMenuItem(title: title, action: #selector(exportHistoryRange(_:)), keyEquivalent: "")
-            item.target = self
-            item.tag = tag
-            menu.addItem(item)
-        }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
-    }
-
-    @objc private func exportHistoryRange(_ sender: NSMenuItem) {
+    @objc func exportHistoryRange(_ sender: NSMenuItem) {
         let retention: AIPolisher.HistoryRetention
         let rangeTag: String
         switch sender.tag {
@@ -6704,10 +3968,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
     }
 
-    @objc private func clearHistory() {
+    @objc func clearHistory() {
         let alert = NSAlert()
-        alert.messageText = "清空本地历史记录？"
-        alert.informativeText = "这只会清空本机的历史文件，不会影响个人词库和 API 配置。"
+        alert.messageText = "清空历史记录？"
+        alert.informativeText = "会删除这台 Mac 上的全部文字和录音，无法恢复。个人词库和 API 配置不受影响。"
         alert.alertStyle = .warning
         alert.addButton(withTitle: "清空")
         alert.addButton(withTitle: "取消")
@@ -6717,58 +3981,41 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         invalidate(.history)
     }
 
-    /// 保存时长：一套逻辑同时管文字和音频——音频始终跟着文字存、按同一时长一起过期删除。
-    private func makeHistoryRetentionCard() -> NSView {
-        let card = makeCard()
-
-        let title = label("语音输入内容保存时长", size: 14, weight: .medium, color: theme.text)
-        let sub = label("文字和音频一起保存。默认保存全部数据；改成较短时长后，过期的本地历史会自动删除。",
-                        size: 12, weight: .regular, color: theme.text3)
-        sub.maximumNumberOfLines = 0
-
-        let textStack = NSStackView()
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 4
-        textStack.addArrangedSubview(title)
-        textStack.addArrangedSubview(sub)
-        textStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let retentionBtn = VPButton(title: AIPolisher.currentHistoryRetention().title + "  ▾",
-                                    style: .secondary, size: .regular,
-                                    theme: theme, target: self, action: #selector(showRetentionMenu(_:)))
-        retentionBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 150).isActive = true
-
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.distribution = .fill
-        row.spacing = 18
-        row.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
-        row.addArrangedSubview(textStack)
-        row.addArrangedSubview(retentionBtn)
-
-        mount(row, in: card)
-        return card
-    }
-
-    @objc private func showRetentionMenu(_ sender: VPButton) {
+    /// 工具栏「更多」：导出、保存时长、清空。
+    /// 保存时长一套逻辑同时管文字和录音——录音始终跟着文字存、按同一时长一起过期删除。
+    private func makeHistoryPageMenu() -> NSMenu {
+        let hasEntries = !allHistoryEntries.isEmpty
         let menu = NSMenu()
+        menu.autoenablesItems = false
+        let export = menu.addItem(withTitle: "导出文字", action: nil, keyEquivalent: "")
+        export.isEnabled = hasEntries
+        export.submenu = NSMenu()
+        for (title, days) in [("最近 7 天…", 7), ("最近一个月…", 30), ("全部…", 0)] {
+            let item = export.submenu?.addItem(withTitle: title, action: #selector(exportHistoryRange(_:)), keyEquivalent: "")
+            item?.target = self
+            item?.tag = days
+        }
+        let keep = menu.addItem(withTitle: "保存时长", action: nil, keyEquivalent: "")
+        keep.submenu = NSMenu()
         let current = AIPolisher.currentHistoryRetention()
         for retention in AIPolisher.HistoryRetention.allCases {
-            let item = NSMenuItem(title: retention.title, action: #selector(retentionMenuPicked(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = retention.rawValue
-            item.state = (retention == current) ? .on : .off
-            menu.addItem(item)
+            let item = keep.submenu?.addItem(withTitle: retention.title, action: #selector(retentionMenuPicked(_:)), keyEquivalent: "")
+            item?.target = self
+            item?.representedObject = retention.rawValue
+            item?.state = retention == current ? .on : .off
         }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+        menu.addItem(.separator())
+        let clear = menu.addItem(withTitle: "清空历史记录…", action: #selector(clearHistory), keyEquivalent: "")
+        clear.target = self
+        clear.isEnabled = hasEntries
+        return menu
     }
 
     @objc private func retentionMenuPicked(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
               let retention = AIPolisher.HistoryRetention(rawValue: raw) else { return }
 
+        guard retention != AIPolisher.currentHistoryRetention(), confirmRetention(retention) else { return }
         config.save(value: retention.rawValue, forKey: AIPolisher.HistoryRetention.configKey)
         AIPolisher.notifyHistoryChanged()
         historyStore.pruneExpiredEntries()
@@ -6776,137 +4023,104 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         invalidate(.history)   // 重建历史页 → 按钮按新 title 重新渲染
     }
 
+    /// 改短保存时长会马上删掉过期的记录，先问一声。
+    private func confirmRetention(_ retention: AIPolisher.HistoryRetention) -> Bool {
+        guard retention != .forever, !allHistoryEntries.isEmpty else { return true }
+        let alert = NSAlert()
+        alert.messageText = "改为「\(retention.title)」？"
+        alert.informativeText = "超出这个时长的文字和录音会立即删除，无法恢复。"
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "更改并删除过期记录").hasDestructiveAction = true
+        alert.addButton(withTitle: "取消")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
     // MARK: - Page: Vocabulary
 
     private func buildVocab(into stack: NSStackView) {
         loadVocabularyEntries()
-
-        let header = pageHeader(
-            eyebrow: "TYPCHO / 个人词库",
-            title: "个人词库",
-            sub: "添加你常说的人名、产品名、专有名词，语音识别会优先认出它们。你改过的错词也会自动学进来。"
-        )
-        stack.addArrangedSubview(header)
-        stack.setCustomSpacing(20, after: header)
-
-        // 快速添加：输入框回车即加，不弹窗
-        let quickAdd = makeVocabQuickAddRow()
-        stack.addArrangedSubview(quickAdd)
-        stack.setCustomSpacing(20, after: quickAdd)
-
-        // 词条网格（含筛选）
-        if vocabularyEntries.isEmpty {
-            let empty = makeEmptyState("还没有词。在上面输入一个常说的人名、产品名试试。")
-            stack.addArrangedSubview(empty)
-            stack.setCustomSpacing(20, after: empty)
-        } else {
-            let seg = VPSegmentedControl(
-                labels: ["所有", "自动学习", "手动添加"],
-                trackBg: theme.cardAlt,
-                trackBorder: theme.sep,
-                selBg: theme.segSelBg,
-                selBorder: theme.sep,
-                selText: theme.text,
-                normalText: theme.text2,
-                target: self,
-                action: #selector(vocabFilterChanged(_:)))
-            seg.selectedSegment = vocabFilter
-            seg.widthAnchor.constraint(equalToConstant: 280).isActive = true
-            stack.addArrangedSubview(seg)
-            stack.setCustomSpacing(14, after: seg)
-
-            let visible: [(index: Int, entry: VocabularyEntry)] = vocabularyEntries.enumerated()
-                .filter { item in
-                    switch vocabFilter {
-                    case 1: return item.element.isAutoLearned
-                    case 2: return !item.element.isAutoLearned
-                    default: return true
-                    }
-                }
-                .map { (index: $0.offset, entry: $0.element) }
-
-            if visible.isEmpty {
-                let empty = label(vocabFilter == 1 ? "还没有自动学到的词。" : "还没有手动添加的词。",
-                                  size: 13, weight: .regular, color: theme.text3)
-                stack.addArrangedSubview(empty)
-                stack.setCustomSpacing(20, after: empty)
-            } else {
-                let grid = makeVocabGrid(visible)
-                stack.addArrangedSubview(grid)
-                stack.setCustomSpacing(20, after: grid)
-            }
-        }
-
-        // 词库相关开关
-        let autoLearn = makeAutoLearnCard()
-        stack.addArrangedSubview(autoLearn)
-        stack.setCustomSpacing(8, after: autoLearn)
-        stack.addArrangedSubview(makeBuiltinHotWordsCard())
+        stack.addArrangedSubview(makeVocabAddSection())
+        stack.addArrangedSubview(vocabularyEntries.isEmpty
+            ? Form.emptyState(symbol: "text.book.closed", title: "还没有词", detail: "在上面输入一个常说的人名或产品名试试。")
+            : makeVocabListSection())
+        stack.addArrangedSubview(makeVocabLearningSection())
     }
 
-    @objc private func vocabFilterChanged(_ sender: VPSegmentedControl) {
-        vocabFilter = sender.selectedSegment
+    private func makeVocabListSection() -> NSView {
+        let filter = NSSegmentedControl(labels: ["全部", "自动学习", "手动添加"], trackingMode: .selectOne,
+                                        target: self, action: #selector(vocabFilterChanged(_:)))
+        filter.selectedSegment = vocabFilter
+        filter.setAccessibilityLabel("筛选词条")
+        let visible = vocabularyEntries.enumerated().filter { item in
+            vocabFilter == 0 || item.element.isAutoLearned == (vocabFilter == 1)
+        }
+        let limit = 40   // 词多时先列这些，免得一次建几百行
+        var rows = visible.prefix(vocabShowsAll ? visible.count : limit).map { makeVocabRow($0.element, index: $0.offset) }
+        if visible.isEmpty {
+            rows = [Form.wide(Form.note(vocabFilter == 1 ? "还没有自动学到的词。" : "还没有手动添加的词。"))]
+        } else if rows.count < visible.count {
+            rows.append(Form.wide(Form.hstack([VPButton(title: "显示全部 \(visible.count) 个", target: self, action: #selector(showAllVocabulary)), Form.spacer()]), vertical: 8))
+        }
+        return Form.section("词条", accessory: filter, rows: rows)
+    }
+
+    private func makeVocabRow(_ entry: VocabularyEntry, index: Int) -> NSView {
+        let more = SymbolButton("ellipsis.circle", label: "「\(entry.target)」的更多操作", target: self, action: #selector(showVocabActions(_:)))
+        more.tag = index
+        var trailing: [NSView] = [more]
+        if entry.isAutoLearned {
+            let source = Form.value("自动学习")
+            source.font = .preferredFont(forTextStyle: .callout)
+            trailing.insert(source, at: 0)
+        }
+        let row = Form.row(entry.target, detail: entry.variants.isEmpty ? nil : "常被听成：" + entry.variants.joined(separator: "、"),
+                           control: Form.hstack(trailing, spacing: 6))
+        let wrap = ContextMenuView()
+        wrap.makeMenu = { [weak self, weak more] in
+            self?.vocabMenuAnchor = more
+            return self?.vocabMenu(for: index)
+        }
+        Form.pin(row, to: wrap)
+        return wrap
+    }
+
+    @objc private func showVocabActions(_ sender: NSButton) {
+        vocabMenuAnchor = sender
+        popUp(vocabMenu(for: sender.tag), below: sender)
+    }
+
+    private func vocabMenu(for index: Int) -> NSMenu {
+        makeMenu(tag: index, [("编辑常见错法…", #selector(manageVariantsTapped(_:)), true), nil,
+                              ("删除…", #selector(deleteVocabularyEntry(_:)), true)])
+    }
+
+    @objc private func showAllVocabulary() {
+        vocabShowsAll = true
         invalidate(.vocabulary)
+    }
+
+    @objc private func vocabFilterChanged(_ sender: NSSegmentedControl) {
+        vocabFilter = sender.selectedSegment
+        vocabShowsAll = false
+        DispatchQueue.main.async { [weak self] in self?.invalidate(.vocabulary) }
     }
 
     // MARK: 快速添加
 
-    private func makeVocabQuickAddRow() -> NSView {
-        let field = NSTextField()
-        field.placeholderString = "输入常说的词，回车添加"
-        field.font = .systemFont(ofSize: 14)
-        field.isBordered = false
-        field.drawsBackground = false
-        field.focusRingType = .none
+    private func makeVocabAddSection() -> NSView {
+        let field = makeTextField("")
+        field.placeholderString = "人名、产品名、专有名词"
+        field.controlSize = .large
+        field.font = .systemFont(ofSize: NSFont.systemFontSize(for: .large))
         field.target = self
         field.action = #selector(vocabQuickAddSubmitted)
-        if let cell = field.cell as? NSTextFieldCell {
-            cell.sendsActionOnEndEditing = false   // 只在回车时触发，失焦不误加
-        }
+        field.setAccessibilityLabel("要添加的词")
+        (field.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = false   // 只在回车时触发，失焦不误加
         vocabQuickAddField = field
-
-        // 系统默认 bezel 太淡，包进圆角容器自己画明显的边框（与反馈输入框同做法、边框更深）
-        let fieldWrap = NSView()
-        fieldWrap.wantsLayer = true
-        fieldWrap.layer?.cornerRadius = 8
-        fieldWrap.layer?.borderWidth = 1.5
-        fieldWrap.layer?.setAppearanceBorder(theme.text3)
-        fieldWrap.layer?.setAppearanceBackground(theme.card)
-        fieldWrap.translatesAutoresizingMaskIntoConstraints = false
-        field.translatesAutoresizingMaskIntoConstraints = false
-        fieldWrap.addSubview(field)
-        NSLayoutConstraint.activate([
-            field.leadingAnchor.constraint(equalTo: fieldWrap.leadingAnchor, constant: 10),
-            field.trailingAnchor.constraint(equalTo: fieldWrap.trailingAnchor, constant: -10),
-            field.centerYAnchor.constraint(equalTo: fieldWrap.centerYAnchor),
-            fieldWrap.heightAnchor.constraint(equalToConstant: 32),
-        ])
-
-        let addBtn = VPButton(title: "添加词汇", style: .primary, size: .regular,
-                              theme: theme, target: self, action: #selector(vocabQuickAddSubmitted))
-        addBtn.heightAnchor.constraint(equalToConstant: 32).isActive = true
-
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 10
-        row.addArrangedSubview(fieldWrap)
-        row.addArrangedSubview(addBtn)
-        fieldWrap.widthAnchor.constraint(equalToConstant: 340).isActive = true
-        addBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 92).isActive = true
-
-        // 包一层让整行靠左、不被拉伸
-        let container = NSView()
-        container.translatesAutoresizingMaskIntoConstraints = false
-        row.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(row)
-        NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            row.topAnchor.constraint(equalTo: container.topAnchor),
-            row.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            row.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor),
-        ])
-        return container
+        let add = VPButton(title: "添加", style: .primary, target: self, action: #selector(vocabQuickAddSubmitted))
+        add.controlSize = .large
+        return Form.section(rows: [Form.wide(Form.hstack([field, add], spacing: 10))],
+                            footer: "语音识别会优先认出这些词。")
     }
 
     @objc private func vocabQuickAddSubmitted() {
@@ -6934,123 +4148,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     // MARK: 词条网格
 
-    /// 3 列网格，参考竞品排版：词卡 = 来源图标 + 词，悬停浮现「错法/删除」操作
-    private func makeVocabGrid(_ items: [(index: Int, entry: VocabularyEntry)]) -> NSView {
-        let columns = 3
-        let grid = NSStackView()
-        grid.orientation = .vertical
-        grid.alignment = .leading
-        grid.spacing = 10
-        grid.translatesAutoresizingMaskIntoConstraints = false
-
-        var rowStart = 0
-        while rowStart < items.count {
-            let rowItems = Array(items[rowStart..<min(rowStart + columns, items.count)])
-            let row = NSStackView()
-            row.orientation = .horizontal
-            row.alignment = .centerY
-            row.distribution = .fillEqually
-            row.spacing = 10
-            for item in rowItems {
-                row.addArrangedSubview(makeVocabChip(entry: item.entry, originalIndex: item.index))
-            }
-            // 末行不足 3 个时用占位补齐，保持卡片等宽
-            for _ in rowItems.count..<columns {
-                let filler = NSView()
-                filler.translatesAutoresizingMaskIntoConstraints = false
-                row.addArrangedSubview(filler)
-            }
-            grid.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: grid.widthAnchor).isActive = true
-            rowStart += columns
-        }
-        return grid
-    }
-
-    private func makeVocabChip(entry: VocabularyEntry, originalIndex: Int) -> NSView {
-        let chip = VocabChipView()
-        chip.wantsLayer = true
-        chip.layer?.cornerRadius = 10
-        chip.layer?.borderWidth = 1
-        chip.layer?.setAppearanceBorder(theme.sep)
-        chip.layer?.setAppearanceBackground(theme.card)
-        chip.normalBg = theme.card
-        chip.hoverBg = theme.cardAlt
-        chip.translatesAutoresizingMaskIntoConstraints = false
-        chip.heightAnchor.constraint(equalToConstant: 46).isActive = true
-
-        let icon = NSImageView()
-        icon.image = NSImage(systemSymbolName: entry.isAutoLearned ? "sparkles" : "pencil",
-                             accessibilityDescription: entry.isAutoLearned ? "自动学习" : "手动添加")
-        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
-        icon.contentTintColor = theme.text3
-        icon.setContentHuggingPriority(.required, for: .horizontal)
-
-        let word = label(entry.target, size: 13, weight: .medium, color: theme.text)
-        word.lineBreakMode = .byTruncatingTail
-        word.maximumNumberOfLines = 1
-        word.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        // 已记录错法数的弱提示（悬停时让位给操作按钮）
-        let hint: NSTextField? = entry.variants.isEmpty
-            ? nil
-            : label("\(entry.variants.count) 个错法", size: 10.5, weight: .regular, color: theme.text3)
-
-        let variantsBtn = makeChipIconButton(symbol: "character.cursor.ibeam",
-                                             tooltip: "管理常见错法",
-                                             action: #selector(manageVariantsTapped(_:)),
-                                             tag: originalIndex)
-        let deleteBtn = makeChipIconButton(symbol: "trash",
-                                           tooltip: "删除",
-                                           action: #selector(deleteVocabularyEntry(_:)),
-                                           tag: originalIndex)
-        let actions = NSStackView()
-        actions.orientation = .horizontal
-        actions.spacing = 8
-        actions.addArrangedSubview(variantsBtn)
-        actions.addArrangedSubview(deleteBtn)
-        actions.isHidden = true
-
-        chip.onHoverChange = { [weak actions, weak hint] hovering in
-            actions?.isHidden = !hovering
-            hint?.isHidden = hovering
-        }
-
-        let inner = NSStackView()
-        inner.orientation = .horizontal
-        inner.alignment = .centerY
-        inner.spacing = 8
-        inner.edgeInsets = NSEdgeInsets(top: 0, left: 14, bottom: 0, right: 12)
-        inner.addArrangedSubview(icon)
-        inner.addArrangedSubview(word)
-        let spacer = NSView()
-        spacer.translatesAutoresizingMaskIntoConstraints = false
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        inner.addArrangedSubview(spacer)
-        if let hint { inner.addArrangedSubview(hint) }
-        inner.addArrangedSubview(actions)
-        inner.translatesAutoresizingMaskIntoConstraints = false
-        chip.addSubview(inner)
-        NSLayoutConstraint.activate([
-            inner.leadingAnchor.constraint(equalTo: chip.leadingAnchor),
-            inner.trailingAnchor.constraint(equalTo: chip.trailingAnchor),
-            inner.topAnchor.constraint(equalTo: chip.topAnchor),
-            inner.bottomAnchor.constraint(equalTo: chip.bottomAnchor),
-        ])
-        return chip
-    }
-
-    private func makeChipIconButton(symbol: String, tooltip: String, action: Selector, tag: Int) -> NSButton {
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip) ?? NSImage()
-        let btn = NSButton(image: image, target: self, action: action)
-        btn.isBordered = false
-        btn.bezelStyle = .regularSquare
-        btn.contentTintColor = theme.text3
-        btn.toolTip = tooltip
-        btn.tag = tag
-        return btn
-    }
-
     @objc private func deleteVariantTapped(_ sender: NSButton) {
         let entryIndex = sender.tag / 1000
         let variantIndex = sender.tag % 1000
@@ -7062,14 +4159,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         invalidate(.vocabulary)
     }
 
-    @objc private func deleteVocabularyEntry(_ sender: NSButton) {
+    @objc private func deleteVocabularyEntry(_ sender: NSMenuItem) {
         guard vocabularyEntries.indices.contains(sender.tag) else { return }
-        let entry = vocabularyEntries[sender.tag]
         let alert = NSAlert()
-        alert.messageText = "删除个人词语"
-        alert.informativeText = "确定删除「\(entry.target)」吗？"
+        alert.messageText = "删除「\(vocabularyEntries[sender.tag].target)」？"
+        alert.informativeText = "它的常见错法也会一起删除。"
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "删除")
+        alert.addButton(withTitle: "删除").hasDestructiveAction = true
         alert.addButton(withTitle: "取消")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         vocabularyEntries.remove(at: sender.tag)
@@ -7080,105 +4176,38 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     // MARK: 错法管理（小气泡：看已有错法、删、加，不弹系统对话框）
 
-    @objc private func manageVariantsTapped(_ sender: NSButton) {
+    @objc private func manageVariantsTapped(_ sender: NSMenuItem) {
         let index = sender.tag
-        guard vocabularyEntries.indices.contains(index) else { return }
+        guard vocabularyEntries.indices.contains(index), let anchor = vocabMenuAnchor else { return }
         variantPopover?.close()
-
         let entry = vocabularyEntries[index]
 
-        let content = NSStackView()
-        content.orientation = .vertical
-        content.alignment = .leading
-        content.spacing = 8
-        content.edgeInsets = NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
-        content.translatesAutoresizingMaskIntoConstraints = false
-
-        let title = label("「\(entry.target)」常被错识别成", size: 12, weight: .medium, color: theme.text2)
-        content.addArrangedSubview(title)
-
-        if !entry.variants.isEmpty {
-            let chips = NSStackView()
-            chips.orientation = .horizontal
-            chips.alignment = .centerY
-            chips.spacing = 6
-            for (vi, v) in entry.variants.enumerated() {
-                chips.addArrangedSubview(makePopoverVariantChip(text: v, entryIndex: index, variantIndex: vi))
-            }
-            content.addArrangedSubview(chips)
-        }
-
-        let field = NSTextField()
-        field.placeholderString = "输入新错法，回车保存"
-        field.font = .systemFont(ofSize: 12)
+        let field = makeTextField("")
+        field.placeholderString = "添加一个错法，按回车保存"
         field.target = self
         field.action = #selector(variantPopoverSubmitted)
-        if let cell = field.cell as? NSTextFieldCell {
-            cell.sendsActionOnEndEditing = false
+        (field.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = false
+        let known = entry.variants.enumerated().map { offset, text -> NSView in
+            let remove = SymbolButton("minus.circle", label: "移除「\(text)」", target: self, action: #selector(deleteVariantTapped(_:)))
+            remove.tag = index * 1000 + offset   // 错法数远小于 1000，安全
+            return Form.hstack([Form.text(text), Form.spacer(), remove])
         }
-        content.addArrangedSubview(field)
-        field.widthAnchor.constraint(equalToConstant: 220).isActive = true
+        let views = [Form.text("「\(entry.target)」常被听成", weight: .semibold)] + known + [field]
+        let content = Form.vstack(views, spacing: 8)
+        for view in views { view.widthAnchor.constraint(equalToConstant: 240).isActive = true }
+        let wrapper = NSView()
+        Form.pin(content, to: wrapper, insets: NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16))
 
-        let wrapper = AppearanceObservingView()
-        wrapper.addSubview(content)
-        NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
-            content.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
-            content.topAnchor.constraint(equalTo: wrapper.topAnchor),
-            content.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
-        ])
-
-        let vc = NSViewController()
-        vc.view = wrapper
+        let controller = NSViewController()
+        controller.view = wrapper
         let popover = NSPopover()
         popover.behavior = .transient
-        popover.contentViewController = vc
-
+        popover.contentViewController = controller
         variantPopover = popover
         variantPopoverField = field
         variantPopoverEntryIndex = index
-        // 钉在整张词条卡片上，不钉在图标上：图标是"悬停才显示"的，鼠标移向气泡时
-        // 会离开词条、图标被藏起来——NSPopover 的锚点视图一不可见，气泡就自动关闭，
-        // 造成"点开就消失、没法使用"（owner 2026-07-03 反馈）。卡片永远可见，气泡就稳了。
-        var anchor: NSView = sender
-        var probe: NSView? = sender.superview
-        while let view = probe {
-            if view is VocabChipView { anchor = view; break }
-            probe = view.superview
-        }
         popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
-        field.becomeFirstResponder()
-    }
-
-    /// 气泡里的错法 chip：词 + ✕ 删除
-    private func makePopoverVariantChip(text: String, entryIndex: Int, variantIndex: Int) -> NSView {
-        let v = NSView()
-        v.wantsLayer = true
-        v.layer?.cornerRadius = 4
-        v.layer?.setAppearanceBackground(theme.cardAlt)
-        v.translatesAutoresizingMaskIntoConstraints = false
-
-        let l = label(text, size: 11, weight: .regular, color: theme.text2)
-        l.translatesAutoresizingMaskIntoConstraints = false
-
-        let close = NSButton(title: "✕", target: self, action: #selector(deleteVariantTapped(_:)))
-        close.isBordered = false
-        close.font = .systemFont(ofSize: 9, weight: .medium)
-        close.contentTintColor = theme.text3
-        close.tag = entryIndex * 1000 + variantIndex   // 词条数远小于 1000，安全
-        close.translatesAutoresizingMaskIntoConstraints = false
-
-        v.addSubview(l)
-        v.addSubview(close)
-        NSLayoutConstraint.activate([
-            l.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 8),
-            l.topAnchor.constraint(equalTo: v.topAnchor, constant: 3),
-            l.bottomAnchor.constraint(equalTo: v.bottomAnchor, constant: -3),
-            close.leadingAnchor.constraint(equalTo: l.trailingAnchor, constant: 2),
-            close.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -4),
-            close.centerYAnchor.constraint(equalTo: v.centerYAnchor),
-        ])
-        return v
+        field.window?.makeFirstResponder(field)
     }
 
     @objc private func variantPopoverSubmitted() {
@@ -7202,40 +4231,19 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     // MARK: 词库开关
 
-    private func makeBuiltinHotWordsCard() -> NSView {
-        let card = makeCard()
-
-        let title = label("内置科技词热词", size: 14, weight: .medium, color: theme.text)
-        let desc = label("Claude、Xcode、GitHub 等常用科技词。不常聊技术可以关掉。", size: 12, weight: .regular, color: theme.text3)
-        desc.maximumNumberOfLines = 0
-
-        let toggle = VPToggle(theme: theme, target: self, action: #selector(builtinHotWordsChanged(_:)))
-        toggle.setOn(config.bool(forKey: "bigasr_include_builtin_hot_words", defaultValue: true), animated: false)
-
-        let textStack = NSStackView()
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 2
-        textStack.addArrangedSubview(title)
-        textStack.addArrangedSubview(desc)
-        textStack.setHuggingPriority(.defaultLow, for: .horizontal)
-
-        let spacer = NSView()
-        spacer.translatesAutoresizingMaskIntoConstraints = false
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.distribution = .fill
-        row.spacing = 16
-        row.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 16, right: 20)
-        row.addArrangedSubview(textStack)
-        row.addArrangedSubview(spacer)
-        row.addArrangedSubview(toggle)
-
-        mount(row, in: card)
-        return card
+    private func makeVocabLearningSection() -> NSView {
+        let habits = EditHabits.load().summaries
+        var rows = [
+            Form.row("自动学习", detail: "从你改过的错字、识别时对时错的词和排版习惯里学。删掉的词不会再学。", control:
+                VPToggle(label: "自动学习", isOn: config.bool(forKey: "term_corrections_auto_learn_enabled", defaultValue: true),
+                         target: self, action: #selector(autoLearnChanged(_:)))),
+            Form.row("学到的内容", detail: autoLearnSummary(habits: habits),
+                     control: habits.isEmpty ? nil : VPButton(title: "清除排版习惯", target: self, action: #selector(clearEditHabits(_:)))),
+        ]
+        rows.append(Form.row("内置科技词", detail: "Claude、Xcode、GitHub 等常用词。不常聊技术可以关掉。", control:
+            VPToggle(label: "内置科技词", isOn: config.bool(forKey: "bigasr_include_builtin_hot_words", defaultValue: true),
+                     target: self, action: #selector(builtinHotWordsChanged(_:)))))
+        return Form.section("识别与学习", rows: rows, footer: "学习只在这台 Mac 上进行，不会多发请求。")
     }
 
     @objc private func builtinHotWordsChanged(_ sender: VPToggle) {
@@ -7274,64 +4282,44 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     // MARK: - Page: About
 
     private func buildAbout(into stack: NSStackView) {
-        stack.addArrangedSubview(pageHeader(eyebrow: "TYPCHO / 关于", title: "关于",
-                                             sub: "语音转文字，并用 AI 帮你整理成可直接使用的文本。"))
-        stack.setCustomSpacing(20, after: stack.arrangedSubviews.last!)
-
-        // Logo card
-        let card = makeCard()
-
-        let logoBox = makeTypchoMark(box: 64, corner: 16, boxColor: theme.accent, waveColor: theme.onAccent)
-
-        let name = label("Typcho", size: 22, weight: .semibold, color: theme.text)
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
-            ?? Bundle.main.infoDictionary?["CFBundleVersion"] as? String
-            ?? "本地开发版"
+        let mark = makeTypchoMark(box: 88, corner: 20, boxColor: theme.accent, waveColor: theme.onAccent)
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
-        let sub = label("\(version) · Build \(build) · macOS 状态栏应用", size: 13, weight: .regular, color: theme.text3)
-
-        let logoStack = NSStackView()
-        logoStack.orientation = .vertical
-        logoStack.alignment = .centerX
-        logoStack.spacing = 12
-        logoStack.edgeInsets = NSEdgeInsets(top: 28, left: 16, bottom: 28, right: 16)
-        logoStack.addArrangedSubview(logoBox)
-        logoStack.addArrangedSubview(name)
-        logoStack.addArrangedSubview(sub)
-        logoStack.addArrangedSubview(label("Design & Azure integration · Author: Zeno Ren", size: 12, weight: .regular, color: theme.text3))
-        logoStack.setCustomSpacing(4, after: name)
-
-        if LicenseManager.shared.isActivated {
-            let license = LicenseManager.shared
-            var status = "✓ 已激活"
-            if license.isMember {
-                status = license.isMemberExpired() ? "会员已到期" : "✓ 会员 · 有效期至 \(license.memberExpiresDay ?? "—")"
-            }
-            let actLbl = label(license.isGenesis ? "\(status) · 创世用户" : status, size: 12, weight: .regular, color: theme.text3)
-            logoStack.addArrangedSubview(actLbl)
-            logoStack.setCustomSpacing(12, after: sub)
+        var views: [NSView] = [
+            mark, Form.text("Typcho", style: .largeTitle, weight: .semibold),
+            Form.note("版本 \(Bundle.main.appVersionString)（\(build)）"),
+            Form.note("设计与 Azure 接入：Zeno Ren"),
+        ]
+        let license = LicenseManager.shared
+        if license.isActivated {
+            let status = !license.isMember ? "已激活" : license.isMemberExpired() ? "会员已到期" : "会员有效期至 \(license.memberExpiresDay ?? "—")"
+            views.append(Form.note(license.isGenesis ? "\(status) · 创世用户" : status))
         }
-
-        let hasPendingUpdate: Bool
-        if let updateInfo = settingsDelegate?.pendingUpdateInfo(), updateInfo.errorMessage == nil {
-            hasPendingUpdate = true
+        var buttons = [VPButton(title: "更新历史…", target: self, action: #selector(showUpdateHistory))]
+        if AppLinks.upstreamUpdatesEnabled {
+            let pending = settingsDelegate?.pendingUpdateInfo().map { $0.errorMessage == nil } ?? false
+            buttons.append(VPButton(title: pending ? "查看新版本…" : "检查更新…", style: pending ? .primary : .secondary,
+                                    target: self, action: #selector(checkForUpdatesTapped(_:))))
         } else {
-            hasPendingUpdate = false
+            views.append(Form.note("这是自用版本，需要手动更新"))
         }
-        let updateButton = VPButton(title: hasPendingUpdate ? "查看新版本" : "检查更新…", style: .secondary, size: .regular,
-                                    theme: theme, target: self, action: #selector(checkForUpdatesTapped(_:)))
-        if !AppLinks.upstreamUpdatesEnabled {
-            updateButton.title = "Azure 自用版 · 手动更新"
-            updateButton.isEnabled = false
-        }
-        updateButton.translatesAutoresizingMaskIntoConstraints = false
-        updateButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 112).isActive = true
-        let lastInfo = logoStack.arrangedSubviews.last!
-        logoStack.addArrangedSubview(updateButton)
-        logoStack.setCustomSpacing(14, after: lastInfo)
+        let actions = Form.hstack(buttons)
+        views.append(actions)
+        for case let text as NSTextField in views { text.alignment = .center }
 
-        mount(logoStack, in: card)
-        stack.addArrangedSubview(card)
+        let column = Form.vstack(views, spacing: 4)
+        column.alignment = .centerX
+        column.setCustomSpacing(16, after: mark)
+        column.setCustomSpacing(20, after: views[views.count - 2])
+        let page = NSView()
+        column.translatesAutoresizingMaskIntoConstraints = false
+        page.addSubview(column)
+        NSLayoutConstraint.activate([
+            column.centerXAnchor.constraint(equalTo: page.centerXAnchor),
+            column.widthAnchor.constraint(lessThanOrEqualTo: page.widthAnchor),
+            column.topAnchor.constraint(equalTo: page.topAnchor, constant: 64),
+            column.bottomAnchor.constraint(equalTo: page.bottomAnchor, constant: -40),
+        ])
+        stack.addArrangedSubview(page)
     }
 
     @objc private func checkForUpdatesTapped(_ sender: NSButton) {
@@ -7344,129 +4332,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     // MARK: - Reusable helpers
 
-    private func pageHeader(eyebrow: String, title: String, sub: String) -> NSView {
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 4
-        let eyebrowLbl = label(eyebrow, size: 10.5, weight: .semibold, color: theme.accent)
-        let titleLbl = label(title, size: 30, weight: .semibold, color: theme.text)
-        let subLbl = label(sub, size: 13, weight: .regular, color: theme.text2)
-        subLbl.maximumNumberOfLines = 0
-        stack.addArrangedSubview(eyebrowLbl)
-        stack.addArrangedSubview(titleLbl)
-        stack.addArrangedSubview(subLbl)
-        stack.setCustomSpacing(8, after: eyebrowLbl)
-        stack.setCustomSpacing(8, after: titleLbl)
-        return stack
-    }
-
-    private enum HeaderButtonStyle { case accent, danger }
-
-    private func makePageHeaderRow(eyebrow: String, title: String, sub: String,
-                                    buttonTitle: String,
-                                    buttonStyle: HeaderButtonStyle,
-                                    buttonAction: Selector,
-                                    secondaryTitle: String? = nil,
-                                    secondaryAction: Selector? = nil) -> NSView {
-        let container = NSView()
-        let header = pageHeader(eyebrow: eyebrow, title: title, sub: sub)
-        let btn = VPButton(title: buttonTitle,
-                           style: (buttonStyle == .accent ? .primary : .danger),
-                           theme: theme, target: self, action: buttonAction)
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        [header, btn].forEach {
-            $0.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview($0)
-        }
-        NSLayoutConstraint.activate([
-            header.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            header.topAnchor.constraint(equalTo: container.topAnchor),
-            header.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            btn.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            btn.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -2),
-        ])
-
-        // 可选「次按钮」（描边样式），放在主按钮左侧。
-        if let secondaryTitle = secondaryTitle, let secondaryAction = secondaryAction {
-            let sBtn = VPButton(title: secondaryTitle, style: .secondary,
-                                theme: theme, target: self, action: secondaryAction)
-            sBtn.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview(sBtn)
-            NSLayoutConstraint.activate([
-                sBtn.trailingAnchor.constraint(equalTo: btn.leadingAnchor, constant: -8),
-                sBtn.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -2),
-                header.trailingAnchor.constraint(lessThanOrEqualTo: sBtn.leadingAnchor, constant: -16),
-            ])
-        } else {
-            header.trailingAnchor.constraint(lessThanOrEqualTo: btn.leadingAnchor, constant: -16).isActive = true
-        }
-        return container
-    }
-
-    private func sectionTitle(_ text: String) -> NSView {
-        let lbl = label(text, size: 12, weight: .semibold, color: theme.text2)
-        return lbl
-    }
-
-    private func makeCard(highlighted: Bool = false) -> NSView {
-        let v: NSView = highlighted ? TypchoVoiceSurface() : NSView()
-        v.wantsLayer = true
-        v.layer?.cornerRadius = 20
-        v.layer?.cornerCurve = .continuous
-        v.layer?.borderWidth = 1
-        v.layer?.setAppearanceBorder(theme.sep)
-        v.layer?.setAppearanceBackground(theme.card)
-        v.translatesAutoresizingMaskIntoConstraints = false
-        return v
-    }
-
-    private func mount(_ body: NSView, in card: NSView) {
-        body.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(body)
-        NSLayoutConstraint.activate([
-            body.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            body.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            body.topAnchor.constraint(equalTo: card.topAnchor),
-            body.bottomAnchor.constraint(equalTo: card.bottomAnchor),
-        ])
-    }
-
-    private func makeEmptyState(_ text: String) -> NSView {
-        let card = makeCard()
-        let body = NSView()
-        body.translatesAutoresizingMaskIntoConstraints = false
-        let l = label(text, size: 13, weight: .regular, color: theme.text3)
-        l.alignment = .center
-        l.maximumNumberOfLines = 0
-        l.translatesAutoresizingMaskIntoConstraints = false
-        body.addSubview(l)
-        NSLayoutConstraint.activate([
-            l.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 24),
-            l.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -24),
-            l.topAnchor.constraint(equalTo: body.topAnchor, constant: 36),
-            l.bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -36),
-        ])
-        mount(body, in: card)
-        return card
-    }
-
-    private func makePill(text: String) -> NSView {
-        let v = NSView()
-        v.wantsLayer = true
-        v.layer?.cornerRadius = 4
-        v.layer?.setAppearanceBackground(theme.cardAlt)
-        let l = label(text, size: 11, weight: .regular, color: theme.text2)
-        l.translatesAutoresizingMaskIntoConstraints = false
-        v.addSubview(l)
-        NSLayoutConstraint.activate([
-            l.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 8),
-            l.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -8),
-            l.topAnchor.constraint(equalTo: v.topAnchor, constant: 2),
-            l.bottomAnchor.constraint(equalTo: v.bottomAnchor, constant: -2),
-        ])
-        return v
-    }
 
     private func label(_ text: String, size: CGFloat, weight: NSFont.Weight, color: NSColor) -> NSTextField {
         let l = NSTextField(wrappingLabelWithString: text)
@@ -7479,47 +4344,29 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     /// 多行自适应标签（用于历史正文/原文这类可能很长的文本，按真实宽度算高度，不会被截断）。
-    private func makeWrappingLabel(_ text: String, size: CGFloat, weight: NSFont.Weight, color: NSColor, mono: Bool = false, selectable: Bool = false) -> WrappingLabel {
+    private func makeWrappingLabel(_ text: String, style: NSFont.TextStyle = .body, weight: NSFont.Weight = .regular,
+                                   color: NSColor, selectable: Bool = false) -> WrappingLabel {
         let l = WrappingLabel(frame: .zero)
         l.isEditable = false
         l.isSelectable = selectable
         l.isBordered = false
         l.drawsBackground = false
         l.stringValue = text
-        l.font = mono ? monoFont(size: size, weight: weight) : .systemFont(ofSize: size, weight: weight)
+        l.font = .systemFont(ofSize: NSFont.preferredFont(forTextStyle: style).pointSize, weight: weight)
         l.textColor = color
-        l.alignment = .left
         l.lineBreakMode = .byWordWrapping
         l.maximumNumberOfLines = 0
         l.cell?.wraps = true
         l.cell?.isScrollable = false
-        l.translatesAutoresizingMaskIntoConstraints = false
         return l
     }
 
-    private func monoFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
-        return NSFont.monospacedSystemFont(ofSize: size, weight: weight)
-    }
-
-    private func circle(color: NSColor, size: CGFloat) -> NSView {
-        let v = NSView()
-        v.wantsLayer = true
-        v.layer?.setAppearanceBackground(color)
-        v.layer?.cornerRadius = size / 2
-        v.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            v.widthAnchor.constraint(equalToConstant: size),
-            v.heightAnchor.constraint(equalToConstant: size),
-        ])
-        return v
-    }
-
-    private func makeTextField(_ value: String?, mono: Bool = false) -> NSTextField {
+    private func makeTextField(_ value: String?) -> NSTextField {
         let f = NSTextField()
         f.stringValue = value ?? ""
-        if mono {
-            f.font = monoFont(size: 12, weight: .regular)
-        }
+        f.usesSingleLineMode = true
+        f.cell?.isScrollable = true
+        f.lineBreakMode = .byTruncatingTail
         return f
     }
 
@@ -7541,31 +4388,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return count
     }
 
-    /// 把存储的 "2026-05-12 00:55:49" 转成更友好的"今天 00:55" / "昨天 18:32" / "5月10日 14:00"
-    private func formatHistoryTime(_ raw: String) -> String {
-        let parser = DateFormatter()
-        parser.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        parser.locale = Locale(identifier: "en_US_POSIX")
-        guard let date = parser.date(from: raw) else { return raw }
-
-        let timeFormat = DateFormatter()
-        timeFormat.dateFormat = "HH:mm"
-        let hm = timeFormat.string(from: date)
-
-        let cal = Calendar.current
-        if cal.isDateInToday(date) { return "今天 \(hm)" }
-        if cal.isDateInYesterday(date) { return "昨天 \(hm)" }
-
-        let dayFormat = DateFormatter()
-        dayFormat.locale = Locale(identifier: "zh_CN")
-        if cal.isDate(date, equalTo: Date(), toGranularity: .year) {
-            dayFormat.dateFormat = "M月d日 HH:mm"
-        } else {
-            dayFormat.dateFormat = "yyyy年M月d日 HH:mm"
-        }
-        return dayFormat.string(from: date)
-    }
-
     private func formatNumber(_ value: Int) -> String {
         let f = NumberFormatter()
         f.numberStyle = .decimal
@@ -7581,124 +4403,52 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 }
 
-// MARK: - Dashed divider
-
-private final class DashedDivider: NSView {
-    var color: NSColor = .separatorColor
-
-    override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        ctx.saveGState()
-        ctx.setStrokeColor(color.cgColor)
-        ctx.setLineWidth(1)
-        ctx.setLineDash(phase: 0, lengths: [3, 3])
-        ctx.move(to: CGPoint(x: 0, y: bounds.midY))
-        ctx.addLine(to: CGPoint(x: bounds.width, y: bounds.midY))
-        ctx.strokePath()
-        ctx.restoreGState()
-    }
-}
-
 // MARK: - Microphone picker sheet
 
 private final class MicrophonePickerSheet: NSObject, NSWindowDelegate {
-    private let theme: VPTheme
     private var sheet: NSWindow?
     private var listStack: NSStackView?
-    private var meterView: VUMeterView?
+    private weak var levelMeter: NSLevelIndicator?
+    private var smoothedLevel = 0.0
     private var meterEngine: AVAudioEngine?
     private var meterAudioUnit: AudioUnit?
     private var meterFormat: AVAudioFormat?
     private var meterDeviceID: AudioDeviceID?
     private var onClose: (() -> Void)?
 
-    init(theme: VPTheme) {
-        self.theme = theme
-        super.init()
-    }
-
     func present(over host: NSWindow, onClose: @escaping () -> Void) {
         self.onClose = onClose
 
         let sheet = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: 560),
-            styleMask: [.titled, .closable],
+            contentRect: NSRect(x: 0, y: 0, width: 460, height: 320),
+            styleMask: [.titled],
             backing: .buffered,
             defer: false
         )
-        sheet.title = "麦克风"
-        sheet.titlebarAppearsTransparent = true
         sheet.isReleasedWhenClosed = false
         sheet.delegate = self
         self.sheet = sheet
 
-        let cv = KeyAwareView()
-        cv.onEscape = { [weak self] in self?.dismiss() }
-        cv.wantsLayer = true
-        cv.layer?.setAppearanceBackground(theme.bg)
-        sheet.contentView = cv
-
-        let title = NSTextField(labelWithString: "麦克风")
-        title.font = .systemFont(ofSize: 18, weight: .semibold)
-        title.textColor = theme.text
-        let sub = NSTextField(wrappingLabelWithString: "选择能捕捉到你声音的麦克风。如果指示条没有跳动，请试试别的。")
-        sub.font = .systemFont(ofSize: 12)
-        sub.textColor = theme.text2
-        sub.maximumNumberOfLines = 0
-
-        let scroll = NSScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.hasVerticalScroller = true
-        scroll.drawsBackground = false
-        scroll.borderType = .noBorder
-
-        let documentView = FlippedView()
-        documentView.translatesAutoresizingMaskIntoConstraints = false
-        scroll.documentView = documentView
-
-        let listStack = NSStackView()
-        listStack.orientation = .vertical
-        listStack.alignment = .leading
-        listStack.spacing = 8
-        listStack.edgeInsets = NSEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
-        listStack.translatesAutoresizingMaskIntoConstraints = false
-        documentView.addSubview(listStack)
-        self.listStack = listStack
-
-        let doneBtn = VPButton(title: "完成", style: .primary, size: .regular,
-                               theme: theme, target: self, action: #selector(doneTapped))
-        doneBtn.keyEquivalent = "\r"
-        doneBtn.translatesAutoresizingMaskIntoConstraints = false
-
-        title.translatesAutoresizingMaskIntoConstraints = false
-        sub.translatesAutoresizingMaskIntoConstraints = false
-        cv.addSubview(title)
-        cv.addSubview(sub)
-        cv.addSubview(scroll)
-        cv.addSubview(doneBtn)
-
-        NSLayoutConstraint.activate([
-            title.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 28),
-            title.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -28),
-            title.topAnchor.constraint(equalTo: cv.topAnchor, constant: 18),
-            sub.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            sub.trailingAnchor.constraint(equalTo: title.trailingAnchor),
-            sub.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 6),
-            scroll.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 24),
-            scroll.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -24),
-            scroll.topAnchor.constraint(equalTo: sub.bottomAnchor, constant: 18),
-            scroll.bottomAnchor.constraint(equalTo: doneBtn.topAnchor, constant: -16),
-            documentView.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
-            documentView.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
-            documentView.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
-            documentView.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
-            listStack.leadingAnchor.constraint(equalTo: documentView.leadingAnchor),
-            listStack.trailingAnchor.constraint(equalTo: documentView.trailingAnchor),
-            listStack.topAnchor.constraint(equalTo: documentView.topAnchor),
-            listStack.bottomAnchor.constraint(equalTo: documentView.bottomAnchor),
-            doneBtn.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -24),
-            doneBtn.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -18),
-        ])
+        let title = Form.text("选择麦克风", style: .title2, weight: .semibold)
+        let hint = Form.note("对着麦克风说话，音量条会跟着动。如果没有动，换一个试试。")
+        let list = Form.vstack([], spacing: 0)
+        listStack = list
+        let box = FormGroupBox()
+        Form.pin(list, to: box)
+        let done = VPButton(title: "完成", style: .primary, target: self, action: #selector(doneTapped))
+        done.keyEquivalent = "\r"
+        // Esc 也能关；不占位置
+        let cancel = VPButton(title: "", target: self, action: #selector(doneTapped))
+        cancel.keyEquivalent = "\u{1b}"
+        cancel.isTransparent = true
+        cancel.setAccessibilityElement(false)
+        let views = [title, hint, box, Form.hstack([cancel, Form.spacer(), done])]
+        let column = Form.vstack(views, spacing: 16)
+        column.setCustomSpacing(6, after: title)
+        let content = NSView()
+        Form.pin(column, to: content, insets: NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20))
+        for view in views { view.widthAnchor.constraint(equalToConstant: 420).isActive = true }
+        sheet.contentView = content
 
         rebuildList()
 
@@ -7745,124 +4495,58 @@ private final class MicrophonePickerSheet: NSObject, NSWindowDelegate {
     private func rebuildList() {
         guard let listStack else { return }
         listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-
-        let mgr = MicrophoneManager.shared
-        let followingName = mgr.systemDefaultDeviceName ?? "未知"
-        listStack.addArrangedSubview(makeRow(
-            uid: MicrophoneManager.systemDefaultUID,
-            primary: "跟随系统默认（\(followingName)）",
-            secondary: "随系统输入设置切换",
-            isSelected: mgr.selectedUID == MicrophoneManager.systemDefaultUID,
-            isRecommended: false
-        ))
-
-        for device in mgr.devices {
-            listStack.addArrangedSubview(makeRow(
-                uid: device.uid,
-                primary: device.name,
-                secondary: device.isBuiltIn ? "Mac 内置麦克风" : "外部麦克风",
-                isSelected: mgr.selectedUID == device.uid,
-                isRecommended: device.isBuiltIn
-            ))
+        let manager = MicrophoneManager.shared
+        let choices = [(MicrophoneManager.systemDefaultUID, "跟随系统设置", "现在是\(manager.systemDefaultDeviceName ?? "未知设备")")]
+            + manager.devices.map { ($0.uid, $0.name, $0.isBuiltIn ? "Mac 内置" : "外接") }
+        for (index, choice) in choices.enumerated() {
+            if index > 0 { listStack.addArrangedSubview(Form.separator()) }
+            listStack.addArrangedSubview(makeRow(uid: choice.0, name: choice.1, detail: choice.2, isSelected: manager.selectedUID == choice.0))
         }
-        for v in listStack.arrangedSubviews {
-            v.widthAnchor.constraint(equalTo: listStack.widthAnchor, constant: -8).isActive = true
-        }
+        for view in listStack.arrangedSubviews { view.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true }
     }
 
-    private func makeRow(uid: String, primary: String, secondary: String, isSelected: Bool, isRecommended: Bool) -> NSView {
-        let row = MicrophoneRowView(uid: uid)
-        row.onClick = { [weak self] selectedUID in
-            MicrophoneManager.shared.select(uid: selectedUID)
-            self?.rebuildList()
-            self?.startMeterForCurrentSelection()
+    private func makeRow(uid: String, name: String, detail: String, isSelected: Bool) -> NSView {
+        let radio = NSButton(radioButtonWithTitle: "", target: self, action: #selector(rowPicked(_:)))
+        radio.state = isSelected ? .on : .off
+        radio.identifier = NSUserInterfaceItemIdentifier(uid)
+        radio.setAccessibilityLabel("\(name)，\(detail)")
+        let title = Form.text(name)
+        title.lineBreakMode = .byTruncatingTail
+        let words = Form.vstack([title, Form.note(detail)], spacing: 2)
+        for case let text as NSTextField in words.arrangedSubviews {
+            text.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(rowNameClicked(_:))))
+            text.identifier = radio.identifier
         }
-        row.wantsLayer = true
-        row.layer?.cornerRadius = 10
-        row.layer?.borderWidth = isSelected ? 2 : 1
-        row.layer?.setAppearanceBorder((isSelected ? theme.accent : theme.sep))
-        row.layer?.setAppearanceBackground((isSelected ? theme.accentSoft : theme.card))
-
-        let p = NSTextField(labelWithString: primary)
-        p.font = .systemFont(ofSize: 14, weight: .medium)
-        p.textColor = theme.text
-        p.lineBreakMode = .byTruncatingTail
-
-        let s = NSTextField(labelWithString: secondary)
-        s.font = .systemFont(ofSize: 11)
-        s.textColor = theme.text3
-
-        let textStack = NSStackView()
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 2
-        textStack.addArrangedSubview(p)
-        textStack.addArrangedSubview(s)
-
-        let recommended: NSView
-        if isRecommended {
-            let pill = NSTextField(labelWithString: "推荐")
-            pill.font = .systemFont(ofSize: 10, weight: .semibold)
-            pill.textColor = theme.accent
-            pill.backgroundColor = theme.accentSoft
-            pill.drawsBackground = true
-            pill.isBezeled = false
-            pill.isEditable = false
-            pill.alignment = .center
-            pill.wantsLayer = true
-            pill.layer?.cornerRadius = 4
-            pill.layer?.masksToBounds = true
-            pill.translatesAutoresizingMaskIntoConstraints = false
-            pill.widthAnchor.constraint(equalToConstant: 36).isActive = true
-            pill.heightAnchor.constraint(equalToConstant: 18).isActive = true
-            recommended = pill
-        } else {
-            recommended = NSView()
-        }
-
-        let meterContainer = NSView()
-        meterContainer.translatesAutoresizingMaskIntoConstraints = false
-        meterContainer.widthAnchor.constraint(equalToConstant: 70).isActive = true
-        meterContainer.heightAnchor.constraint(equalToConstant: 18).isActive = true
+        var views: [NSView] = [radio, words, Form.spacer()]
         if isSelected {
-            let meter = VUMeterView()
-            meter.tint = theme.accent
-            meter.translatesAutoresizingMaskIntoConstraints = false
-            meterContainer.addSubview(meter)
-            NSLayoutConstraint.activate([
-                meter.leadingAnchor.constraint(equalTo: meterContainer.leadingAnchor),
-                meter.trailingAnchor.constraint(equalTo: meterContainer.trailingAnchor),
-                meter.topAnchor.constraint(equalTo: meterContainer.topAnchor),
-                meter.bottomAnchor.constraint(equalTo: meterContainer.bottomAnchor),
-            ])
-            self.meterView = meter
+            let meter = NSLevelIndicator()
+            meter.levelIndicatorStyle = .discreteCapacity
+            meter.controlSize = .small
+            meter.maxValue = 8
+            meter.isEditable = false
+            meter.setAccessibilityLabel("音量")
+            meter.widthAnchor.constraint(equalToConstant: 90).isActive = true
+            levelMeter = meter
+            views.append(meter)
         }
-
-        let stack = NSStackView()
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.addArrangedSubview(textStack)
-        stack.addArrangedSubview(NSView())
-        if isRecommended { stack.addArrangedSubview(recommended) }
-        stack.addArrangedSubview(meterContainer)
-        row.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: row.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: row.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: row.bottomAnchor),
-        ])
-
-        row.identifier = NSUserInterfaceItemIdentifier(uid)
-        return row
+        return Form.wide(Form.hstack(views))
     }
 
-    @objc private func rowTapped(_ gesture: NSClickGestureRecognizer) {
-        guard let v = gesture.view, let uid = v.identifier?.rawValue else { return }
+    @objc private func rowPicked(_ sender: NSButton) { pick(sender.identifier?.rawValue) }
+    @objc private func rowNameClicked(_ gesture: NSClickGestureRecognizer) { pick(gesture.view?.identifier?.rawValue) }
+
+    /// 切换后麦克风管理器会发通知，由通知重建列表和音量条。
+    private func pick(_ uid: String?) {
+        guard let uid else { return }
         MicrophoneManager.shared.select(uid: uid)
+    }
+
+    /// 上升快、回落慢，读起来不闪。
+    private func showLevel(_ peak: Float) {
+        guard let levelMeter else { return }
+        let target = Double(min(max(peak * 1.4, 0), 1)) * levelMeter.maxValue
+        smoothedLevel = target > smoothedLevel ? smoothedLevel * 0.4 + target * 0.6 : smoothedLevel * 0.85 + target * 0.15
+        levelMeter.doubleValue = smoothedLevel.rounded()
     }
 
     // MARK: VU meter
@@ -7890,7 +4574,7 @@ private final class MicrophonePickerSheet: NSObject, NSWindowDelegate {
                 let v = abs(chan[0][i])
                 if v > peak { peak = v }
             }
-            DispatchQueue.main.async { self.meterView?.update(level: peak) }
+            DispatchQueue.main.async { self.showLevel(peak) }
         }
         do {
             engine.prepare()
@@ -8047,7 +4731,7 @@ private final class MicrophonePickerSheet: NSObject, NSWindowDelegate {
         rms = sqrt(rms / max(Float(count), 1))
         let level = min(max(peak * 3.0, rms * 12.0), 1.0)
         DispatchQueue.main.async { [weak self] in
-            self?.meterView?.update(level: level)
+            self?.showLevel(level)
         }
         return noErr
     }
@@ -8104,77 +4788,40 @@ private final class MicrophonePickerSheet: NSObject, NSWindowDelegate {
     }
 }
 
-private final class MicrophoneRowView: NSView {
-    let uid: String
-    var onClick: ((String) -> Void)?
+// MARK: - 工具栏
 
-    init(uid: String) {
-        self.uid = uid
-        super.init(frame: .zero)
+extension SettingsWindowController: NSToolbarDelegate {
+    private static let historyMenuItem = NSToolbarItem.Identifier("history.more")
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.sidebarTrackingSeparator, .flexibleSpace]
     }
 
-    required init?(coder: NSCoder) { fatalError("not implemented") }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let target = super.hitTest(point)
-        return target == nil ? nil : self
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar) + [Self.historyMenuItem]
     }
 
-    override func mouseDown(with event: NSEvent) {
-        onClick?(uid)
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        guard identifier == Self.historyMenuItem else { return nil }
+        let item = NSMenuToolbarItem(itemIdentifier: identifier)
+        item.label = "历史记录选项"
+        item.toolTip = "导出、保存时长和清空"
+        item.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "历史记录选项")
+        item.showsIndicator = false
+        item.menu = makeHistoryPageMenu()
+        return item
     }
-}
 
-private final class KeyAwareView: AppearanceObservingView {
-    var onEscape: (() -> Void)?
-    override var acceptsFirstResponder: Bool { true }
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        window?.makeFirstResponder(self)
-    }
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 {  // ESC
-            onEscape?()
-            return
+    /// 工具栏只放当前页用得上的命令。
+    fileprivate func refreshToolbar() {
+        guard let toolbar = window?.toolbar else { return }
+        let index = toolbar.items.firstIndex { $0.itemIdentifier == Self.historyMenuItem }
+        switch (selectedPage == .history, index) {
+        case (true, nil): toolbar.insertItem(withItemIdentifier: Self.historyMenuItem, at: toolbar.items.count)
+        case (true, let index?): (toolbar.items[index] as? NSMenuToolbarItem)?.menu = makeHistoryPageMenu()
+        case (false, let index?): toolbar.removeItem(at: index)
+        case (false, nil): break
         }
-        super.keyDown(with: event)
-    }
-}
-
-// MARK: - VU meter (bar style)
-
-private final class VUMeterView: NSView {
-    private var level: CGFloat = 0  // smoothed, 0...1
-    var tint: NSColor = .systemBlue
-    private let segmentCount = 7
-
-    override var isFlipped: Bool { false }
-
-    func update(level peak: Float) {
-        let target = CGFloat(min(max(peak * 1.4, 0), 1))
-        // Smooth rise, faster fall
-        if target > level {
-            level = level * 0.4 + target * 0.6
-        } else {
-            level = level * 0.85 + target * 0.15
-        }
-        needsDisplay = true
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        let segGap: CGFloat = 3
-        let segWidth = (bounds.width - segGap * CGFloat(segmentCount - 1)) / CGFloat(segmentCount)
-        let segHeight = bounds.height
-        let activeCount = Int(round(level * CGFloat(segmentCount)))
-        let inactive = tint.withAlphaComponent(0.18)
-        for i in 0..<segmentCount {
-            let x = CGFloat(i) * (segWidth + segGap)
-            let r = NSRect(x: x, y: 0, width: segWidth, height: segHeight)
-            (i < activeCount ? tint : inactive).setFill()
-            let path = NSBezierPath(roundedRect: r, xRadius: 1.5, yRadius: 1.5)
-            path.fill()
-        }
-        _ = ctx  // silence unused warning
     }
 }

@@ -794,7 +794,7 @@ public final class CloudASRTranscriber {
         return .serverFailed(message: "\(message)（状态码 \(status)）")
     }
 
-    /// 百炼凭证：DashScope API Key（与语音优化的通义千问共用同一个 key）。
+    /// 百炼凭证：DashScope API Key（与文字整理的通义千问共用同一个 key）。
     private func dashscopeAPIKey() -> String? {
         if let key = config.string(forKey: "dashscope_api_key", envKey: "DASHSCOPE_API_KEY"),
            !key.isEmpty {

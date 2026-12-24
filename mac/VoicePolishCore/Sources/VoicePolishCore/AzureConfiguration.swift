@@ -31,7 +31,7 @@ public enum AzureServiceError: LocalizedError {
             let message: String
             switch status {
             case 400 where code == "unsupported_transcript_mode":
-                message = "当前 Azure MAI 服务不支持所选转写风格，请在「模型 → MAI 转写风格」选择「逐字保留」后重试；口头语可由语音优化清理"
+                message = "当前 Azure MAI 服务不支持所选转写风格，请在「模型 → 高级选项」选择「逐字保留」后重试；口头语可由文字整理清理"
             case 400: message = "Azure 请求参数不被服务接受（HTTP 400），请检查所选模型、转写风格和语言提示"
             case 401: message = "Azure Key 或 Entra ID 令牌无效，或与资源 endpoint 不匹配（Entra ID 需使用自定义子域名 endpoint）"
             case 403: message = "Azure 拒绝访问，请检查 RBAC 角色（如 Cognitive Services User）、网络规则或服务是否开通"
