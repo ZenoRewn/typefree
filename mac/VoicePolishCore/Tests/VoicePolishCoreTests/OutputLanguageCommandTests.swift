@@ -6,8 +6,8 @@ final class OutputLanguageCommandTests: XCTestCase {
 
     func testTrailingCommands() {
         let cases: [(String, String)] = [
-            ("帮我把这个方案发给团队，明天上午之前确认，翻译成英文", "帮我把这个方案发给团队，明天上午之前确认"),
-            ("帮我把这个方案发给团队，明天上午之前确认翻译成英文", "帮我把这个方案发给团队，明天上午之前确认"),
+            ("帮我把这个方案发给团队，明天上午之前确认，用英文", "帮我把这个方案发给团队，明天上午之前确认"),
+            ("这个方案明天上午之前确认，翻译成英文", "这个方案明天上午之前确认"),
             ("明天三点开会 用英文", "明天三点开会"),
             ("明天三点开会。用英文。", "明天三点开会"),
             ("明天三点开会，English", "明天三点开会"),
@@ -62,6 +62,50 @@ final class OutputLanguageCommandTests: XCTestCase {
         XCTAssertNil(detect("我想学 English"))
         XCTAssertNil(detect("please write this in English"))
         XCTAssertNil(detect("明天三点开会 English"))   // 英文口令没有标点隔开，可能只是句子里的单词
+    }
+
+    /// 句尾没有停顿：口令是这句话自己的谓语，删掉就只剩半句
+    func testTrailingWithoutPauseIsContent() {
+        let inputs = [
+            "帮我把上周的会议纪要全部都翻译成中文。",
+            "帮我把上周的会议纪要全部都翻译成英文",
+            "把这个 PPT 翻译成英文",          // 英文单词旁边的空格是排版，不是停顿
+            "代码注释用英文",
+            "变量名和 commit message 用英文。",
+            "明天上午之前确认翻译成英文",
+            "先整理好，然后翻译成英文",
+            "把要点列出来，再翻译成英文吧",
+        ]
+        for s in inputs { XCTAssertNil(detect(s), "没有停顿应当正文：\(s)") }
+    }
+
+    /// 「把……，翻译成英文」说的是翻译那个东西，不是翻译这句话；想翻译这句话可以说「用英文」
+    func testTranslatingAnObjectIsContent() {
+        let inputs = [
+            "帮我把这份产品介绍改短一点，翻译成英文",
+            "把这篇文章总结一下，控制在两百字，翻译成英文。",
+            "帮我看一下这份合同，翻译成日文",
+        ]
+        for s in inputs { XCTAssertNil(detect(s), "有翻译对象应当正文：\(s)") }
+        XCTAssertEqual(detect("帮我把这份产品介绍改短一点，用英文")?.strippedText, "帮我把这份产品介绍改短一点")
+    }
+
+    /// 口令后面接「然后 / 再 / 并」：它是一串步骤里的第一步
+    func testLeadingFollowedByNextStepIsContent() {
+        let inputs = [
+            "翻译成中文，然后存到新的文档里，标题后面加上日期。",
+            "翻译成英文，然后存到共享文档",
+            "翻译成英文，再发给他确认",
+            "翻译成英文，并保存到桌面",
+            "用英文，然后控制在两百字以内",
+        ]
+        for s in inputs { XCTAssertNil(detect(s), "后面还有步骤应当正文：\(s)") }
+        XCTAssertEqual(detect("用英文，再次提醒大家明天三点开会")?.strippedText, "再次提醒大家明天三点开会")
+    }
+
+    func testListItemsAndQuotedPhrasesAreContent() {
+        XCTAssertNil(detect("菜单里要有英文输出、日文输出"))
+        XCTAssertNil(detect("把按钮文字改成“翻译成英文”"))
     }
 
     func testNegationIsContent() {
@@ -130,7 +174,7 @@ final class OutputLanguageCommandTests: XCTestCase {
 
     func testTrailingFillersAfterCommand() {
         let cases: [(String, String, String)] = [
-            ("明天开会用英文吧", "明天开会", "用英文"),
+            ("明天开会，用英文吧", "明天开会", "用英文"),
             ("明天三点开会，翻译成英文好吗", "明天三点开会", "翻译成英文"),
             ("明天三点开会，翻译成英文好吗？", "明天三点开会", "翻译成英文"),
             ("明天开会，用英文说", "明天开会", "用英文"),
@@ -171,6 +215,28 @@ final class OutputLanguageCommandTests: XCTestCase {
     }
 
     // MARK: - Pipeline 决策（cloudOnly / omni 共用）
+
+    private func effective(_ text: String, defaultLanguage: String? = nil, override: String? = nil) -> OutputLanguageCommand? {
+        func language(_ id: String?) -> OutputLanguage? { OutputLanguage.builtin.first { $0.id == id } }
+        return VoicePolishPipeline.effectiveCommand(detect(text), defaultLanguage: language(defaultLanguage), languageOverride: language(override))
+    }
+
+    /// 本来就在说这种语言、口令又不会改变输出：没有东西可翻译，这几个字只能是正文
+    func testCommandForTheSpokenLanguageIsContent() {
+        XCTAssertNil(effective("这几个文件都看一下，翻译成中文"))
+        XCTAssertNil(effective("明天三点开会，用中文"))
+        XCTAssertNil(effective("这份 README 和 changelog 都看一下，用中文", defaultLanguage: "zh"))
+        XCTAssertNil(effective("这几个文件都看一下，翻译成中文", override: "en"))
+        XCTAssertNil(effective("明日の会議は三時からです。日本語"))
+    }
+
+    func testCommandThatChangesTheOutputStillWorks() {
+        XCTAssertEqual(effective("明天三点开会，用英文")?.target.id, "en")
+        XCTAssertEqual(effective("明天三点开会，用中文", defaultLanguage: "en")?.target.id, "zh", "临时换回中文")
+        XCTAssertEqual(effective("The meeting is at three, 翻译成中文")?.target.id, "zh")
+        XCTAssertEqual(effective("张三 will join the meeting tomorrow，用中文")?.target.id, "zh", "整句是英文，只夹了一个中文名")
+        XCTAssertEqual(effective("明日の会議は三時からです，用中文")?.target.id, "zh")
+    }
 
     func testResolveOutputLanguagePrefersCommandThenDefault() {
         let en = OutputLanguage.builtin.first { $0.id == "en" }!

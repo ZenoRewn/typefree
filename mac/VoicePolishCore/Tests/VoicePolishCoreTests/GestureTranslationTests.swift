@@ -46,6 +46,20 @@ final class GestureTranslationTests: XCTestCase {
         }
     }
 
+    /// 这里的「翻译成中文」是说给别的 AI 听的要求，要完整送去整理，不能当口令删掉
+    func testRequestToTranslateSomethingReachesThePolisherIntact() throws {
+        for source in ["帮我把上周的会议纪要全部都翻译成中文。",
+                       "翻译成中文，然后存到新的文档里，标题后面加上日期。"] {
+            var sent = ""
+            try runTranslation(source: source, gesture: false, response: "整理后的文字", enabled: true, onTextRequest: { sent = $0 }) { text, warnings, calls in
+                XCTAssertEqual(text, "整理后的文字")
+                XCTAssertTrue(warnings.isEmpty)
+                XCTAssertEqual(calls, 1)
+            }
+            XCTAssertTrue(sent.contains(source), "送去整理的文字缺了内容：\(sent)")
+        }
+    }
+
     func testDisabledTextServicePreservesSourceAndWarnsWithoutNetworkCall() throws {
         try runTranslation(response: "unused", enabled: false) { text, warnings, calls in
             XCTAssertEqual(text, "明天")
@@ -54,7 +68,9 @@ final class GestureTranslationTests: XCTestCase {
         }
     }
 
-    private func runTranslation(response: String, enabled: Bool, batch: Bool = false, status: Int = 200,
+    private func runTranslation(source: String = "明天", gesture: Bool = true,
+                                response: String, enabled: Bool, batch: Bool = false, status: Int = 200,
+                                onTextRequest: (String) -> Void = { _ in },
                                 verify: (String?, [String], Int) -> Void) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -68,11 +84,15 @@ final class GestureTranslationTests: XCTestCase {
         let session = URLSession(configuration: settings)
         defer { session.invalidateAndCancel(); AzureStubProtocol.handler = nil }
         var calls = 0
+        var textRequest = ""
         AzureStubProtocol.handler = { request in
             calls += 1
             if request.url?.path.hasSuffix("/audio/transcriptions") == true {
                 return .init(body: #"{"text":"明天"}"#)
             }
+            let body = try JSONSerialization.jsonObject(with: Self.body(of: request)) as? [String: Any]
+            let messages = body?["messages"] as? [[String: Any]]
+            textRequest = messages?.last?["content"] as? String ?? ""
             return .init(status: status, body: "{\"choices\":[{\"message\":{\"content\":\"\(response)\"},\"finish_reason\":\"stop\"}]}")
         }
         let pipeline = VoicePolishPipeline(aiPolisher: AIPolisher(config: config, session: session),
@@ -85,13 +105,27 @@ final class GestureTranslationTests: XCTestCase {
         pipeline.onStateChange = {
             if case .done(let text) = $0 { output = text; done.fulfill() }
         }
-        let language = OutputLanguage.builtin.first { $0.id == "en" }
+        let language = gesture ? OutputLanguage.builtin.first { $0.id == "en" } : nil
         if batch {
             pipeline.process(samples: [Float](repeating: 0.1, count: 16_000), mode: .cloudOnly, languageOverride: language)
         } else {
-            pipeline.processTranscribedText("明天", samples: [], mode: .cloudOnly, languageOverride: language)
+            pipeline.processTranscribedText(source, samples: [], mode: .cloudOnly, languageOverride: language)
         }
         wait(for: [done], timeout: 3)
+        onTextRequest(textRequest)
         verify(output, warnings, calls)
+    }
+
+    private static func body(of request: URLRequest) -> Data {
+        if let data = request.httpBody { return data }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open(); defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            guard count > 0 else { return data }
+            data.append(buffer, count: count)
+        }
     }
 }

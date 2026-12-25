@@ -210,7 +210,7 @@ public final class VoicePolishPipeline {
     /// 这里对模型文本再跑一次同样的口令规则：命中就剥掉口令，再走同一条「按目标语言输出」的润色路径翻译。
     /// 只认口令，不套「默认输出语言」（omni 从来没接过这项设置，行为保持不变）。
     private func handleOmniText(_ text: String, pipelineStart: Date, samples: [Float], entryID: String, languageOverride: OutputLanguage?) {
-        let command = Self.detectOutputLanguageCommand(in: text)
+        let command = Self.effectiveCommand(Self.detectOutputLanguageCommand(in: text), defaultLanguage: nil, languageOverride: languageOverride)
         guard let plan = Self.resolveOutputLanguage(rawText: text, command: command, defaultLanguage: nil, languageOverride: languageOverride) else {
             finishProcessing(with: text, pipelineStart: pipelineStart, samples: samples, entryID: entryID)
             return
@@ -218,6 +218,15 @@ public final class VoicePolishPipeline {
         log("Omni text carries output language command, stripping and translating")
         applyOutputLanguage(plan.target, command: command, text: plan.text, rawASR: text,
                             pipelineStart: pipelineStart, samples: samples, entryID: entryID)
+    }
+
+    /// 真正起作用的口令。说中文时的「翻译成中文」改变不了输出，照口令处理只会把这几个字删掉，所以当正文；
+    /// 只有默认语言是别的语言时，它才是「这一句换回中文」。
+    static func effectiveCommand(_ command: OutputLanguageCommand?, defaultLanguage: OutputLanguage?,
+                                 languageOverride: OutputLanguage?) -> OutputLanguageCommand? {
+        guard let command, command.bodyIsAlreadyInTarget else { return command }
+        let switchesBack = languageOverride == nil && defaultLanguage != nil && defaultLanguage?.id != command.target.id
+        return switchesBack ? command : nil
     }
 
     /// 决定本次输出语言：显式手势选择优先，其次是语音口令、全局默认；返回目标语言与去掉口令后的正文。
@@ -270,8 +279,9 @@ public final class VoicePolishPipeline {
     private func handleCloudOnlyText(_ rawText: String, mode: ProcessingMode, pipelineStart: Date, samples: [Float], entryID: String, languageOverride: OutputLanguage?) {
         // 目标语言：语音口令（句首/句尾「用英文」「翻译成日文」等）优先，其次是设置里的「默认输出语言」。
         // 口令由程序规则识别，不交给模型领会；模型只负责「把这段用 X 写出来」。
-        let command = Self.detectOutputLanguageCommand(in: rawText)
-        if let plan = Self.resolveOutputLanguage(rawText: rawText, command: command, defaultLanguage: OutputLanguage.defaultLanguage(), languageOverride: languageOverride) {
+        let defaultLanguage = OutputLanguage.defaultLanguage()
+        let command = Self.effectiveCommand(Self.detectOutputLanguageCommand(in: rawText), defaultLanguage: defaultLanguage, languageOverride: languageOverride)
+        if let plan = Self.resolveOutputLanguage(rawText: rawText, command: command, defaultLanguage: defaultLanguage, languageOverride: languageOverride) {
             applyOutputLanguage(plan.target, command: command, text: plan.text, rawASR: rawText,
                                 pipelineStart: pipelineStart, samples: samples, entryID: entryID)
             return

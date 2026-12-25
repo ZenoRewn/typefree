@@ -1346,7 +1346,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return Form.section(rows: [
             Form.wide(Form.vstack([line, detail], spacing: 10), vertical: 18),
             Form.row(symbol: Form.symbol("cursorarrow.click"), "也可以用鼠标和语音口令",
-                     detail: "按住输入框说话，\(Self.askGesture)问 AI，结尾说「用英文」就翻译。", control: more),
+                     detail: "按住输入框说话，\(Self.askGesture)问 AI；说完停一下，再说「用英文」就翻译。", control: more),
         ])
     }
 
@@ -2339,7 +2339,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         ]
         case .translation: return [
             FormStep(symbol: "globe", title: "固定输出一种语言", detail: "在「默认输出语言」里选好，录音浮窗上会显示这个语言。"),
-            FormStep(symbol: "quote.opening", title: "用口令临时切换", detail: "在句首或句尾说「用英文」「翻译成日文」，只管这一句。放在句首时，说完口令稍停一下。"),
+            FormStep(symbol: "quote.opening", title: "用口令临时切换", detail: "在句首或句尾说「用英文」「翻译成日文」，只管这一句。口令和正文之间要停一下；「把文件翻译成日文」这类要求会照原话输入。"),
             FormStep(symbol: "arrow.up.right", title: "用鼠标手势", detail: "按住鼠标说话时向右上滑，只翻译这一句。"),
             FormStep(symbol: "sparkles", title: "需要开启文字整理", detail: "翻译由「模型」页的文字整理完成；失败时会提示，并保留原文。"),
         ]
@@ -3102,7 +3102,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
                                target: self, action: #selector(outputLanguageCommandEnabledChanged(_:)))
         return [
             Form.row("默认输出语言", detail: "不管说什么语言，都按这个语言输入。", control: popup),
-            Form.row("语音口令", detail: "说「用英文」或「翻译成日文」，只切换这一句。", control: command),
+            Form.row("语音口令", detail: "说完停一下，再说「用英文」，只切换这一句。", control: command),
             DisclosureRow("可用的语言和口令", expanded: outputLanguageAdvancedExpanded, content: makeOutputLanguageEditor()) { [weak self] in
                 self?.outputLanguageAdvancedExpanded = $0
             },
